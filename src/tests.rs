@@ -281,8 +281,7 @@ fn tour() {
     click_label(&mut h, &mut app, "Фото", Some(Role::Tab));
     park(&mut h, &mut app);
     shot("09-settings-photo-empty.png", &h);
-    let photo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/zashboard/assets/earth-day-O5DYyPrv.webp");
+    let photo = photo_fixture();
     app.file_dropped(&mut h.ctx, &photo);
     park(&mut h, &mut app);
     shot("10-settings-photo.png", &h);
