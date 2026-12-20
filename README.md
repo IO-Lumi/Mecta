@@ -30,13 +30,6 @@ No unnecessary complexity. No bullshit.
 | **Server Selection** | Pick your own way out. |
 | **Modern UI** | Clean, minimal and easy on the eyes. |
 
-## Preview
-
-<div align="center">
-
-*Screenshots are cooking. Stay tuned.*
-
-</div>
 
 ## Installation
 
