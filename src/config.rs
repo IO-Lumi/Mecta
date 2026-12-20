@@ -111,7 +111,9 @@ fn xray_network(transport: Transport) -> &'static str {
         Transport::Tcp => "tcp",
         Transport::Ws => "ws",
         Transport::Grpc => "grpc",
-        Transport::Http => "h2",
+        // Modern Xray removed the old HTTP/2 transport and replaced it with
+        // XHTTP, so old `type=http` links are emitted as XHTTP as well.
+        Transport::Http | Transport::Xhttp => "xhttp",
         Transport::HttpUpgrade => "httpupgrade",
     }
 }
@@ -176,13 +178,34 @@ fn xray_stream_settings(server: &Server) -> Result<Value, String> {
                 json!({ "serviceName": server.service_name.trim() }),
             );
         }
-        Transport::Http => {
+        Transport::Http | Transport::Xhttp => {
+            let mode = match server.xhttp_mode.trim().to_ascii_lowercase().as_str() {
+                "" | "auto" => "auto",
+                "packet-up" => "packet-up",
+                "stream-up" => "stream-up",
+                "stream-one" => "stream-one",
+                other => {
+                    return Err(format!(
+                        "Неподдерживаемый режим XHTTP «{other}». Допустимы auto, packet-up, stream-up и stream-one."
+                    ));
+                }
+            };
             let mut http = Map::new();
             http.insert("path".into(), json!(non_empty_path(&server.path)));
             if !host_header.is_empty() {
-                http.insert("host".into(), json!([host_header]));
+                http.insert("host".into(), json!(host_header));
             }
-            stream.insert("httpSettings".into(), Value::Object(http));
+            http.insert("mode".into(), json!(mode));
+            let extra = server.xhttp_extra.trim();
+            if !extra.is_empty() {
+                let parsed: Value = serde_json::from_str(extra)
+                    .map_err(|err| format!("Некорректный параметр extra для XHTTP: {err}"))?;
+                if !parsed.is_object() {
+                    return Err("Параметр extra для XHTTP должен быть JSON-объектом".into());
+                }
+                http.insert("extra".into(), parsed);
+            }
+            stream.insert("xhttpSettings".into(), Value::Object(http));
         }
         Transport::HttpUpgrade => {
             let mut upgrade = Map::new();
@@ -342,6 +365,9 @@ fn sing_box_transport(server: &Server) -> Result<Option<Value>, String> {
             "type": "grpc",
             "service_name": server.service_name.trim()
         }))),
+        Transport::Xhttp => Err(
+            "Движок sing-box не поддерживает транспорт XHTTP. Выберите Xray.".into(),
+        ),
         Transport::Http => {
             let mut transport = Map::new();
             transport.insert("type".into(), json!("http"));
@@ -517,11 +543,29 @@ fn sing_box_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, St
     root.insert("inbounds".into(), Value::Array(inbounds));
     root.insert("outbounds".into(), json!([outbound]));
     if prefs.mode.uses_tun() {
+        // Send DNS queries through the proxy instead of letting sing-box's
+        // auto_route rule bypass them to the local resolver.
+        root.insert(
+            "dns".into(),
+            json!({
+                "servers": [{
+                    "type": "https",
+                    "tag": "dns-proxy",
+                    "server": "1.1.1.1",
+                    "detour": "proxy"
+                }]
+            }),
+        );
         root.insert(
             "route".into(),
             json!({
                 "auto_detect_interface": true,
-                "final": "proxy"
+                "final": "proxy",
+                "default_domain_resolver": "dns-proxy",
+                "rules": [{
+                    "action": "hijack-dns",
+                    "protocol": "dns"
+                }]
             }),
         );
     }
@@ -617,6 +661,15 @@ mod tests {
         upgrade.path = "/up".into();
         upgrade.host_header = "example.com".into();
 
+        let mut h2 = vless(Transport::Http);
+        h2.flow.clear();
+        h2.reality = false;
+        h2.public_key.clear();
+        h2.short_id.clear();
+        h2.path = "/h2".into();
+        h2.host_header = "example.com".into();
+        h2.alpn = "h2".into();
+
         let vmess = Server {
             id: 5,
             name: "VMess".into(),
@@ -675,6 +728,7 @@ mod tests {
             ws,
             grpc,
             upgrade,
+            h2,
             vmess,
             trojan,
             ss,
@@ -758,6 +812,117 @@ mod tests {
                 validate(Engine::SingBox, &config).unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
             }
         }
+    }
+
+    #[test]
+    fn xhttp_config_uses_xhttp_settings_and_sing_box_rejects_it() {
+        let mut server = vless(Transport::Xhttp);
+        server.flow.clear();
+        server.reality = false;
+        server.public_key.clear();
+        server.short_id.clear();
+        server.path = "/x".into();
+        server.host_header = "example.com".into();
+        server.xhttp_mode = "stream-one".into();
+        server.xhttp_extra = r#"{"xPaddingBytes":"100-1000"}"#.into();
+
+        let xray = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::Xray,
+                mode: ConnectionMode::Proxy,
+                port: 17890,
+            },
+        )
+        .unwrap();
+        let stream = &xray["outbounds"][0]["streamSettings"];
+        assert_eq!(stream["network"], "xhttp");
+        assert_eq!(stream["xhttpSettings"]["path"], "/x");
+        assert_eq!(stream["xhttpSettings"]["host"], "example.com");
+        assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");
+        assert_eq!(stream["xhttpSettings"]["extra"]["xPaddingBytes"], "100-1000");
+        assert!(stream.get("httpSettings").is_none());
+        validate(Engine::Xray, &xray).unwrap();
+
+        let sing_box = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::SingBox,
+                mode: ConnectionMode::Proxy,
+                port: 17890,
+            },
+        );
+        assert!(sing_box.is_err());
+
+        // Old `type=http` links still produce valid configs for both engines.
+        let mut http = server.clone();
+        http.transport = Transport::Http;
+        http.xhttp_mode.clear();
+        http.xhttp_extra.clear();
+        let xray_h2 = generate_config(
+            &http,
+            &ConnectionPrefs {
+                engine: Engine::Xray,
+                mode: ConnectionMode::Proxy,
+                port: 17890,
+            },
+        )
+        .unwrap();
+        assert_eq!(xray_h2["outbounds"][0]["streamSettings"]["network"], "xhttp");
+        validate(Engine::Xray, &xray_h2).unwrap();
+        let sb_h2 = generate_config(
+            &http,
+            &ConnectionPrefs {
+                engine: Engine::SingBox,
+                mode: ConnectionMode::Proxy,
+                port: 17890,
+            },
+        )
+        .unwrap();
+        assert_eq!(sb_h2["outbounds"][0]["transport"]["type"], "http");
+        validate(Engine::SingBox, &sb_h2).unwrap();
+
+        // An unknown XHTTP mode is reported before the engine sees it.
+        server.xhttp_mode = "bogus".into();
+        let err = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::Xray,
+                mode: ConnectionMode::Proxy,
+                port: 17890,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("XHTTP"));
+    }
+
+    #[test]
+    fn tun_mode_hijacks_dns_through_proxy_for_sing_box() {
+        let server = vless(Transport::Tcp);
+        let tun = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::SingBox,
+                mode: ConnectionMode::Tun,
+                port: 17890,
+            },
+        )
+        .unwrap();
+        assert_eq!(tun["dns"]["servers"][0]["detour"], "proxy");
+        assert_eq!(tun["route"]["default_domain_resolver"], "dns-proxy");
+        assert_eq!(tun["route"]["rules"][0]["action"], "hijack-dns");
+        validate(Engine::SingBox, &tun).unwrap();
+
+        let proxy = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::SingBox,
+                mode: ConnectionMode::Proxy,
+                port: 17890,
+            },
+        )
+        .unwrap();
+        assert!(proxy.get("dns").is_none());
     }
 
     #[test]
@@ -877,3 +1042,4 @@ mod tests {
         assert_eq!(unchanged, vless(Transport::Tcp));
     }
 }
+

@@ -65,6 +65,8 @@ pub enum Transport {
     Http,
     /// HTTPUpgrade.
     HttpUpgrade,
+    /// XHTTP (formerly SplitHTTP), the transport that replaced HTTP/2 in Xray.
+    Xhttp,
 }
 
 /// One proxy server parsed from a subscription.
@@ -121,6 +123,10 @@ pub struct Server {
     pub obfs: String,
     /// Hysteria2 obfuscation password.
     pub obfs_password: String,
+    /// XHTTP mode (`auto`, `packet-up`, `stream-up` or `stream-one`).
+    pub xhttp_mode: String,
+    /// Raw XHTTP `extra` JSON taken from the share link.
+    pub xhttp_extra: String,
 }
 
 impl Default for Server {
@@ -151,6 +157,8 @@ impl Default for Server {
             short_id: String::new(),
             obfs: String::new(),
             obfs_password: String::new(),
+            xhttp_mode: String::new(),
+            xhttp_extra: String::new(),
         }
     }
 }

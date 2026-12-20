@@ -90,3 +90,6 @@ build_log.txt
 build_output.txt
 notary_log.json
 /tvos/Build
+
+# Rust build artifacts
+/target/

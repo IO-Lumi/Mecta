@@ -249,6 +249,7 @@ fn parse_transport(value: &str) -> Option<Transport> {
         "grpc" | "gun" => Some(Transport::Grpc),
         "http" | "h2" => Some(Transport::Http),
         "httpupgrade" => Some(Transport::HttpUpgrade),
+        "xhttp" | "splithttp" => Some(Transport::Xhttp),
         _ => None,
     }
 }
@@ -291,6 +292,8 @@ fn fill_common_params(server: &mut Server, params: &[(String, String)]) {
     server.short_id = get(params, &["sid", "shortid", "short_id"])
         .unwrap_or("")
         .to_string();
+    server.xhttp_mode = get(params, &["mode"]).unwrap_or("").to_string();
+    server.xhttp_extra = get(params, &["extra"]).unwrap_or("").to_string();
 }
 
 fn parse_vless(link: &str) -> Option<Server> {
@@ -401,6 +404,12 @@ fn parse_vmess_json(raw: &str) -> Option<Server> {
     } else {
         server.path = path;
     }
+    server.xhttp_mode = json_field(obj, "mode");
+    server.xhttp_extra = match obj.get("extra") {
+        Some(Value::String(text)) => text.clone(),
+        Some(value @ Value::Object(_)) => value.to_string(),
+        _ => String::new(),
+    };
     server.alpn = json_field(obj, "alpn");
     let fp = json_field(obj, "fp");
     server.fingerprint = if fp.is_empty() { json_field(obj, "fingerprint") } else { fp };
@@ -570,6 +579,24 @@ mod tests {
         let s = &parse_subscription_body(h2).unwrap()[0];
         assert_eq!(s.transport, Transport::Http);
         assert_eq!(s.path, "/h2");
+    }
+
+    #[test]
+    fn parses_xhttp_links_and_params() {
+        let link = "vless://11111111-2222-3333-4444-555555555555@203.0.113.10:443?type=xhttp&security=reality&sni=example.com&fp=chrome&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sid=6ba85179e30d4fc2&path=%2Fxhttp&host=example.com&mode=stream-one&extra=%7B%22xPaddingBytes%22%3A%22100-1000%22%7D#XHTTP";
+        let s = &parse_subscription_body(link).unwrap()[0];
+        assert_eq!(s.transport, Transport::Xhttp);
+        assert_eq!(s.path, "/xhttp");
+        assert_eq!(s.host_header, "example.com");
+        assert_eq!(s.xhttp_mode, "stream-one");
+        assert_eq!(s.xhttp_extra, r#"{"xPaddingBytes":"100-1000"}"#);
+        assert!(s.reality);
+        assert_eq!(s.sni, "example.com");
+
+        let split = "vless://11111111-2222-3333-4444-555555555555@203.0.113.10:443?type=splithttp&path=%2Fsplit#Split";
+        let s = &parse_subscription_body(split).unwrap()[0];
+        assert_eq!(s.transport, Transport::Xhttp);
+        assert_eq!(s.path, "/split");
     }
 
     #[test]
