@@ -16,7 +16,6 @@ A modern VPN client. No drama, just connection.
 
 **MECTA** is a modern VPN client built around one simple idea: your connection should work the way you want it to.
 
-Clean design, smart routing and useful tools — without turning a simple connection into a NASA mission.
 
 No unnecessary complexity. No bullshit.
 
