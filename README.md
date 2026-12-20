@@ -2,7 +2,7 @@
 
 <div align="center">
 
-<img src="https://github.com/na-raika/Mecta/blob/main/assets/banner.png" width="100%" alt="MECTA Banner">
+<img src="https://github.com/na-raika/Mecta/blob/main/banner.png" width="100%" alt="MECTA Banner">
 
 ### Your traffic. Your rules.
 
