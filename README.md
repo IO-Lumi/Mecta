@@ -1,51 +1,73 @@
 # MECTA
 
-\<p align="center">
-&#x20; \<strong>Your traffic. Your rules.\</strong>
-&#x20; \<br>
-&#x20; A VPN client that just gets the job done.
-\</p>
+<div align="center">
+
+<img src="https://github.com/na-raika/Mecta/blob/main/assets/banner.png" width="100%" alt="MECTA Banner">
+
+### Your traffic. Your rules.
+
+A modern VPN client. No drama, just connection.
+
+[Features](#features) · [Installation](#installation) · [Contributing](#contributing)
+
+</div>
 
 ---
 
-### What is MECTA?
+## About
 
-MECTA is a modern VPN client built for people who want control over their traffic without having to fight a spaceship cockpit.
+**MECTA** is a modern VPN client built around one simple idea: your connection should work the way you want it to.
 
-Clean interface. Smart routing. Useful features. No unnecessary bullshit.
+Clean design, smart routing and useful tools — without turning a simple connection into a NASA mission.
 
-### Features
+No unnecessary complexity. No bullshit.
 
-- **Traffic Replacement** — take control of how your traffic is handled.
-- **Auto Select** — automatically find a suitable server.
-- **Smart Routing** — route traffic where it actually needs to go.
-- **Server Selection** — choose your own way out.
-- **Modern UI** — because 2008 called, and it wants its interface back.
+## Features
 
-### Screenshots
+| Feature | Description |
+|:--|:--|
+| **Traffic Replacement** | Take control of how your traffic is handled. |
+| **Auto Select** | Automatically find a suitable server. |
+| **Smart Routing** | Send traffic where it actually belongs. |
+| **Server Selection** | Pick your own way out. |
+| **Modern UI** | Clean, minimal and easy on the eyes. |
 
-Coming soon. Let us cook.
+## Preview
 
-### Installation
+<div align="center">
 
-Coming soon.
+*Screenshots are cooking. Stay tuned.*
 
-### Development
+</div>
 
-MECTA is currently under development. Things may break, features may change, and bugs may occasionally become undocumented features.
+## Installation
 
-You know how it goes.
+Not ready yet. Good things take time.
 
-### Contributing
+## Development
 
-Found a bug? Have an idea? Want to make MECTA better?
+MECTA is currently under active development.
 
-Pull requests and suggestions are welcome.
+Expect new features, occasional bugs and the occasional questionable decision. That's part of the process.
 
-### License
+## Contributing
 
-See [LICENSE](LICENSE) for details.
+Got an idea? Found something broken?
+
+Contributions, suggestions and pull requests are welcome.
+
+## License
+
+See [LICENSE](https://github.com/na-raika/Mecta/blob/main/LICENSE) for licensing information.
 
 ---
 
-\<p align="center">   \<strong>MECTA\</strong>   \<br>   More bullshit. Less control. \</p>
+<div align="center">
+
+### MECTA
+
+**Less bullshit. More control.**
+
+<sub>Made with questionable amounts of caffeine.</sub>
+
+</div>
