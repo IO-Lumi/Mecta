@@ -1,0 +1,402 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!--
+  Шаблон баннера «О приложении» для Mecta.
+
+  Как заменить своим рисунком:
+  1. Нарисуйте баннер в Figma / Inkscape / Illustrator с холстом 1008 × 280
+     (пропорции 3.6 : 1, как здесь) или любыми другими — картинка впишется
+     в панель по центру без искажений.
+  2. Сохраните SVG под именем about.svg рядом с этим файлом (в папке
+     проекта или в папке config.json) и перезапустите Mecta. Если файла нет,
+     показывается этот встроенный шаблон.
+  3. Текст переведите в кривые (в Inkscape: Контур → Объект в контур):
+     встроенный рендерер рисует фигуры, пути, градиенты и прозрачность,
+     а шрифты не загружает. Растровые картинки внутрь SVG тоже лучше не
+     встраивать.
+
+  Цвета можно оставить как есть или заменить на свои. Скругление углов
+  делает сама панель, поэтому фон баннера занимает весь холст.
+-->
+
+<svg
+   width="1008"
+   height="280"
+   viewBox="0 0 1008 280"
+   version="1.1"
+   id="svg74"
+   sodipodi:docname="about.svg"
+   inkscape:version="1.4.4 (dcaf3e7d9e, 2026-05-05)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview74"
+     pagecolor="#505050"
+     bordercolor="#ffffff"
+     borderopacity="1"
+     inkscape:showpageshadow="0"
+     inkscape:pageopacity="0"
+     inkscape:pagecheckerboard="1"
+     inkscape:deskcolor="#505050"
+     inkscape:zoom="1.1329365"
+     inkscape:cx="473.98949"
+     inkscape:cy="197.27496"
+     inkscape:window-width="1894"
+     inkscape:window-height="1022"
+     inkscape:window-x="0"
+     inkscape:window-y="0"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg74" />
+  <defs
+     id="defs27">
+    <rect
+       x="27.362522"
+       y="162.40981"
+       width="819.11033"
+       height="70.61296"
+       id="rect78" />
+    <rect
+       x="413.52715"
+       y="26.038529"
+       width="517.23993"
+       height="41.926445"
+       id="rect77" />
+    <linearGradient
+       id="bg"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#080D28"
+         id="stop1" />
+      <stop
+         offset="0.52"
+         stop-color="#1D1A5C"
+         id="stop2" />
+      <stop
+         offset="1"
+         stop-color="#5B21B6"
+         id="stop3" />
+    </linearGradient>
+    <radialGradient
+       id="glowBlue"
+       cx="120"
+       cy="40"
+       r="210"
+       fx="120"
+       fy="40"
+       gradientUnits="userSpaceOnUse"
+       gradientTransform="translate(-176.84604,-93.348002)">
+      <stop
+         offset="0"
+         stop-color="#38BDF8"
+         stop-opacity="0.55"
+         id="stop4"
+         style="stop-color:#ffffff;stop-opacity:0.55000001;" />
+      <stop
+         offset="0.55000001"
+         stop-color="#2563EB"
+         stop-opacity="0.22"
+         id="stop5"
+         style="stop-color:#ffffff;stop-opacity:0.22000003;" />
+      <stop
+         offset="1"
+         stop-color="#2563EB"
+         stop-opacity="0"
+         id="stop6"
+         style="stop-color:#ffffff;stop-opacity:0;" />
+    </radialGradient>
+    <radialGradient
+       id="glowWarm"
+       cx="930"
+       cy="250"
+       r="230"
+       fx="930"
+       fy="250"
+       gradientUnits="userSpaceOnUse"
+       gradientTransform="translate(-180.94571,138.57793)">
+      <stop
+         offset="0"
+         stop-color="#FB923C"
+         stop-opacity="0.55"
+         id="stop7" />
+      <stop
+         offset="0.5"
+         stop-color="#EC4899"
+         stop-opacity="0.22"
+         id="stop8" />
+      <stop
+         offset="1"
+         stop-color="#EC4899"
+         stop-opacity="0"
+         id="stop9" />
+    </radialGradient>
+    <radialGradient
+       id="glowViolet"
+       cx="0.5"
+       cy="0.5"
+       r="0.5">
+      <stop
+         offset="0"
+         stop-color="#A78BFA"
+         stop-opacity="0.50"
+         id="stop10" />
+      <stop
+         offset="1"
+         stop-color="#A78BFA"
+         stop-opacity="0"
+         id="stop11" />
+    </radialGradient>
+    <linearGradient
+       id="mGrad"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#FFFFFF"
+         id="stop12" />
+      <stop
+         offset="0.55"
+         stop-color="#BAE6FD"
+         id="stop13" />
+      <stop
+         offset="1"
+         stop-color="#818CF8"
+         id="stop14" />
+    </linearGradient>
+    <linearGradient
+       id="badgeBlue"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#60A5FA"
+         id="stop15" />
+      <stop
+         offset="1"
+         stop-color="#2563EB"
+         id="stop16" />
+    </linearGradient>
+    <linearGradient
+       id="badgeWarm"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#FDBA74"
+         id="stop17" />
+      <stop
+         offset="1"
+         stop-color="#F43F5E"
+         id="stop18" />
+    </linearGradient>
+    <linearGradient
+       id="glassFill"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#FFFFFF"
+         stop-opacity="0.20"
+         id="stop19" />
+      <stop
+         offset="1"
+         stop-color="#FFFFFF"
+         stop-opacity="0.06"
+         id="stop20" />
+    </linearGradient>
+    <radialGradient
+       id="orb"
+       cx="0.36"
+       cy="0.30"
+       r="0.75">
+      <stop
+         offset="0"
+         stop-color="#FFFFFF"
+         stop-opacity="0.95"
+         id="stop21" />
+      <stop
+         offset="0.22"
+         stop-color="#93C5FD"
+         stop-opacity="0.85"
+         id="stop22" />
+      <stop
+         offset="0.58"
+         stop-color="#6366F1"
+         stop-opacity="0.72"
+         id="stop23" />
+      <stop
+         offset="1"
+         stop-color="#312E81"
+         stop-opacity="0.55"
+         id="stop24" />
+    </radialGradient>
+    <linearGradient
+       id="ring"
+       x1="0"
+       y1="0"
+       x2="1"
+       y2="1">
+      <stop
+         offset="0"
+         stop-color="#FFFFFF"
+         stop-opacity="0.55"
+         id="stop25" />
+      <stop
+         offset="0.5"
+         stop-color="#93C5FD"
+         stop-opacity="0.16"
+         id="stop26" />
+      <stop
+         offset="1"
+         stop-color="#F0ABFC"
+         stop-opacity="0.45"
+         id="stop27" />
+    </linearGradient>
+    <radialGradient
+       id="glowBlue-3"
+       cx="120"
+       cy="40"
+       r="210"
+       fx="120"
+       fy="40"
+       gradientUnits="userSpaceOnUse"
+       gradientTransform="translate(987.05449,310.38889)">
+      <stop
+         offset="0"
+         stop-color="#38BDF8"
+         stop-opacity="0.55"
+         id="stop4-6"
+         style="stop-color:#ffffff;stop-opacity:0.55000001;" />
+      <stop
+         offset="0.55000001"
+         stop-color="#2563EB"
+         stop-opacity="0.22"
+         id="stop5-7"
+         style="stop-color:#ffffff;stop-opacity:0.22000003;" />
+      <stop
+         offset="1"
+         stop-color="#2563EB"
+         stop-opacity="0"
+         id="stop6-5"
+         style="stop-color:#ffffff;stop-opacity:0;" />
+    </radialGradient>
+    <radialGradient
+       inkscape:collect="always"
+       xlink:href="#linearGradient5"
+       id="radialGradient7"
+       cx="134.873"
+       cy="132.87999"
+       fx="134.873"
+       fy="132.87999"
+       r="117.71527"
+       gradientTransform="matrix(0.25207133,0,0,0.27848112,170.15315,58.380689)"
+       gradientUnits="userSpaceOnUse" />
+    <linearGradient
+       id="linearGradient5"
+       inkscape:collect="always">
+      <stop
+         style="stop-color:#ffffff;stop-opacity:1;"
+         offset="0"
+         id="stop6-7" />
+      <stop
+         style="stop-color:#ffffff;stop-opacity:1;"
+         offset="1"
+         id="stop7-8" />
+    </linearGradient>
+  </defs>
+  <!-- Фон баннера -->
+  <!-- Тонкая сетка из точек -->
+  <!-- Монограмма M -->
+  <!-- Стеклянные блоки подписок -->
+  <!-- Стеклянная сфера и орбиты -->
+  <!-- Искры -->
+  <rect
+     style="fill:#000000;stroke:#ffffff;stroke-linejoin:bevel;paint-order:markers fill stroke"
+     id="rect74"
+     width="1009.8525"
+     height="277.11652"
+     x="-2.4965451"
+     y="1.2482725" />
+  <circle
+     cx="1107.0544"
+     cy="350.38885"
+     r="210"
+     fill="url(#glowBlue)"
+     id="circle27-5"
+     style="fill:url(#glowBlue-3)" />
+  <circle
+     cx="-56.846046"
+     cy="-53.348003"
+     r="210"
+     fill="url(#glowBlue)"
+     id="circle27"
+     style="fill:url(#glowBlue)" />
+  <rect
+     style="fill:#000000;stroke:#ffffff;stroke-linejoin:bevel;paint-order:markers fill stroke"
+     id="rect75"
+     width="363.24731"
+     height="113.5928"
+     x="13.289667"
+     y="15.420602" />
+  <rect
+     style="fill:#000000;stroke:#ffffff;stroke-width:1.2637;stroke-linejoin:bevel;paint-order:markers fill stroke"
+     id="rect75-2"
+     width="581.43134"
+     height="113.3291"
+     x="395.96207"
+     y="14.900851" />
+  <rect
+     style="fill:#000000;stroke:#ffffff;stroke-width:1.62586;stroke-linejoin:bevel;paint-order:markers fill stroke"
+     id="rect75-2-1"
+     width="965.53711"
+     height="112.96693"
+     x="15.53059"
+     y="151.21274" />
+  <text
+     xml:space="preserve"
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:37.1047px;font-family:Silkscreen;-inkscape-font-specification:'Silkscreen, Normal';font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;writing-mode:lr-tb;direction:ltr;fill:#000000;stroke:#ffffff;stroke-width:2.78286;stroke-linejoin:bevel;paint-order:markers fill stroke"
+     x="25.867126"
+     y="45.38266"
+     id="text76"
+     transform="scale(0.83616219,1.1959402)"><tspan
+       sodipodi:role="line"
+       id="tspan76"
+       x="25.867126"
+       y="45.38266"
+       style="stroke-width:2.78286">WELCOME TO MECTA</tspan></text>
+  <path
+     style="fill:#ffffff;fill-opacity:1;stroke:url(#radialGradient7);stroke-width:0.0715585;stroke-linejoin:bevel;stroke-opacity:1;paint-order:markers fill stroke"
+     d="m 224.10496,62.639533 c -38.95409,1.462339 -49.47552,17.579307 -45.91756,19.869128 7.89677,5.082195 -12.13685,34.277299 0.80388,34.126779 13.44788,-0.15643 3.63531,11.277 18.62858,8.4687 14.99327,-2.80831 27.48683,15.54835 35.95728,-14.41116 1.05981,-3.74848 -1.95528,-15.576734 -7.51287,-16.977886 -5.46333,-1.37739 3.12885,4.510446 0.31761,10.892936 -2.81124,6.38249 3.95085,7.97323 -9.01906,10.07151 -10.76887,1.74219 -22.30731,-2.25655 -19.62994,-14.00033 2.67736,-11.74379 3.07897,-18.892192 10.04013,-20.42399 6.96116,-1.531799 16.73356,-10.722591 11.9143,1.148852 -4.81928,11.871443 -4.54205,17.90006 -9.3708,14.552094 -1.68801,-1.17037 -3.34741,-6.55528 -2.81193,-6.68293 0.53547,-0.127646 4.41835,0.300425 3.48128,-1.614319 -0.93709,-1.91475 -5.08701,-6.510145 -6.55956,0.12765 -1.47255,6.637796 -8.83532,11.360842 2.00803,16.211533 10.84335,4.85069 3.87897,2.49932 13.65458,-3.23284 4.7666,-2.795015 -4.14992,-2.894349 0.53547,-10.042746 4.68541,-7.148397 6.96117,1.404148 6.02409,-8.680195 -0.93708,-10.084344 -0.46855,-7.020742 0.70281,-13.467067 0.84314,-4.640088 -3.24632,-5.935719 -3.24632,-5.935719 z"
+     id="path1"
+     sodipodi:nodetypes="csssssssssssssssssssc" />
+  <text
+     xml:space="preserve"
+     id="text77"
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:13.3333px;font-family:Silkscreen;-inkscape-font-specification:'Silkscreen, Normal';font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;writing-mode:lr-tb;direction:ltr;white-space:pre;shape-inside:url(#rect77);display:inline;fill:#ffffff;fill-opacity:1;stroke:#ffffff;stroke-width:0;stroke-linejoin:bevel;stroke-dasharray:none;paint-order:markers fill stroke"
+     transform="matrix(1.9901825,0,0,1.9901825,-405.10628,0.69956695)"><tspan
+       x="413.52734"
+       y="38.434865"
+       id="tspan1">ITS A VPN CLIENT maded on rust 
+</tspan></text>
+  <text
+     xml:space="preserve"
+     id="text78"
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:13.3333px;font-family:Silkscreen;-inkscape-font-specification:'Silkscreen, Normal';font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;writing-mode:lr-tb;direction:ltr;white-space:pre;shape-inside:url(#rect78);display:inline;fill:#ffffff;fill-opacity:1;stroke:#ffffff;stroke-linejoin:bevel;paint-order:markers fill stroke"
+     transform="matrix(7.097105,0,0,7.097105,-166.46042,-1003.2148)"><tspan
+       x="27.363281"
+       y="174.80596"
+       id="tspan2">WE ARE WELCOME!</tspan></text>
+</svg>

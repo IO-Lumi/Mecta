@@ -1,0 +1,879 @@
+//! Engine configuration generation for sing-box and Xray.
+
+use std::net::{IpAddr, ToSocketAddrs};
+
+use serde_json::{Map, Value, json};
+
+use crate::state::{ConnectionPrefs, Engine, Server, ServerKind, Transport};
+
+/// Name of the TUN interface created by both engines.
+pub const TUN_NAME: &str = "mecta0";
+/// IPv4 address of the TUN interface.
+pub const TUN_ADDRESS_V4: &str = "172.19.0.1/30";
+/// IPv6 address of the TUN interface.
+pub const TUN_ADDRESS_V6: &str = "fdfe:dcba:9876::1/126";
+/// TUN MTU.
+pub const TUN_MTU: u16 = 1500;
+
+/// Replaces a domain server address with its resolved IP so the engine never
+/// has to resolve its uplink while the TUN default route is in place. The
+/// original host name is kept for TLS SNI and Host headers.
+pub fn resolve_server(server: &Server) -> Result<Server, String> {
+    if server.host.parse::<IpAddr>().is_ok() {
+        return Ok(server.clone());
+    }
+    let host = server.host.trim();
+    if host.is_empty() {
+        return Err("У сервера не указан адрес".into());
+    }
+    let addrs = (host, server.port)
+        .to_socket_addrs()
+        .map_err(|err| format!("Не удалось определить адрес сервера «{}»: {err}", host))?;
+    let mut ipv4 = None;
+    let mut any = None;
+    for addr in addrs {
+        match addr.ip() {
+            IpAddr::V4(ip) => {
+                ipv4 = Some(IpAddr::V4(ip));
+                break;
+            }
+            IpAddr::V6(ip) => {
+                if any.is_none() {
+                    any = Some(IpAddr::V6(ip));
+                }
+            }
+        }
+    }
+    let ip = ipv4
+        .or(any)
+        .ok_or_else(|| format!("Не удалось определить адрес сервера «{}»", host))?;
+    let mut resolved = server.clone();
+    if resolved.sni.trim().is_empty() {
+        resolved.sni = host.to_string();
+    }
+    if resolved.host_header.trim().is_empty() {
+        resolved.host_header = host.to_string();
+    }
+    resolved.host = ip.to_string();
+    Ok(resolved)
+}
+
+/// Builds the engine configuration for `server` and `prefs`.
+pub fn generate_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String> {
+    if !server.is_valid() {
+        return Err("В выбранном сервере не хватает обязательных данных".into());
+    }
+    if server.reality && server.public_key.trim().is_empty() {
+        return Err("В ссылке Reality не указан публичный ключ (pbk)".into());
+    }
+    if prefs.mode.has_proxy() && prefs.port == u16::MAX {
+        return Err("Порт локального прокси выходит за допустимый диапазон".into());
+    }
+    match prefs.engine {
+        Engine::SingBox => sing_box_config(server, prefs),
+        Engine::Xray => xray_config(server, prefs),
+    }
+}
+
+fn split_alpn(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn effective_sni(server: &Server) -> String {
+    if !server.sni.trim().is_empty() {
+        server.sni.trim().to_string()
+    } else if !server.host_header.trim().is_empty() {
+        server.host_header.trim().to_string()
+    } else {
+        server.host.clone()
+    }
+}
+
+fn non_empty_path(path: &str) -> String {
+    if path.trim().is_empty() {
+        "/".into()
+    } else {
+        path.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Xray
+// ---------------------------------------------------------------------------
+
+fn xray_network(transport: Transport) -> &'static str {
+    match transport {
+        Transport::Tcp => "tcp",
+        Transport::Ws => "ws",
+        Transport::Grpc => "grpc",
+        Transport::Http => "h2",
+        Transport::HttpUpgrade => "httpupgrade",
+    }
+}
+
+fn xray_stream_settings(server: &Server) -> Result<Value, String> {
+    let sni = effective_sni(server);
+    let alpn = split_alpn(&server.alpn);
+    let mut stream = Map::new();
+    stream.insert("network".into(), json!(xray_network(server.transport)));
+    let security = if server.reality {
+        "reality"
+    } else if server.tls {
+        "tls"
+    } else {
+        "none"
+    };
+    stream.insert("security".into(), json!(security));
+
+    if server.reality {
+        if server.public_key.trim().is_empty() {
+            return Err("В ссылке Reality не указан публичный ключ (pbk)".into());
+        }
+        let fingerprint = if server.fingerprint.trim().is_empty() {
+            "chrome"
+        } else {
+            server.fingerprint.trim()
+        };
+        let mut reality = Map::new();
+        reality.insert("serverName".into(), json!(sni));
+        reality.insert("fingerprint".into(), json!(fingerprint));
+        reality.insert("publicKey".into(), json!(server.public_key.trim()));
+        reality.insert("shortId".into(), json!(server.short_id.trim()));
+        reality.insert("spiderX".into(), json!("/"));
+        stream.insert("realitySettings".into(), Value::Object(reality));
+    } else if server.tls {
+        let mut tls = Map::new();
+        tls.insert("serverName".into(), json!(sni));
+        tls.insert("allowInsecure".into(), json!(server.insecure));
+        if !alpn.is_empty() {
+            tls.insert("alpn".into(), json!(alpn));
+        }
+        if !server.fingerprint.trim().is_empty() {
+            tls.insert("fingerprint".into(), json!(server.fingerprint.trim()));
+        }
+        stream.insert("tlsSettings".into(), Value::Object(tls));
+    }
+
+    let host_header = server.host_header.trim();
+    match server.transport {
+        Transport::Tcp => {}
+        Transport::Ws => {
+            let mut ws = Map::new();
+            ws.insert("path".into(), json!(non_empty_path(&server.path)));
+            if !host_header.is_empty() {
+                ws.insert("headers".into(), json!({ "Host": host_header }));
+            }
+            stream.insert("wsSettings".into(), Value::Object(ws));
+        }
+        Transport::Grpc => {
+            stream.insert(
+                "grpcSettings".into(),
+                json!({ "serviceName": server.service_name.trim() }),
+            );
+        }
+        Transport::Http => {
+            let mut http = Map::new();
+            http.insert("path".into(), json!(non_empty_path(&server.path)));
+            if !host_header.is_empty() {
+                http.insert("host".into(), json!([host_header]));
+            }
+            stream.insert("httpSettings".into(), Value::Object(http));
+        }
+        Transport::HttpUpgrade => {
+            let mut upgrade = Map::new();
+            upgrade.insert("path".into(), json!(non_empty_path(&server.path)));
+            if !host_header.is_empty() {
+                upgrade.insert("host".into(), json!(host_header));
+            }
+            stream.insert("httpupgradeSettings".into(), Value::Object(upgrade));
+        }
+    }
+    Ok(Value::Object(stream))
+}
+
+fn xray_settings(server: &Server) -> Result<Value, String> {
+    match server.kind {
+        ServerKind::Vless => {
+            let mut user = Map::new();
+            user.insert("id".into(), json!(server.uuid.trim()));
+            user.insert("encryption".into(), json!("none"));
+            if !server.flow.trim().is_empty() {
+                user.insert("flow".into(), json!(server.flow.trim()));
+            }
+            Ok(json!({
+                "vnext": [{
+                    "address": server.host,
+                    "port": server.port,
+                    "users": [Value::Object(user)]
+                }]
+            }))
+        }
+        ServerKind::Vmess => {
+            let cipher = if server.security.trim().is_empty() {
+                "auto"
+            } else {
+                server.security.trim()
+            };
+            Ok(json!({
+                "vnext": [{
+                    "address": server.host,
+                    "port": server.port,
+                    "users": [{
+                        "id": server.uuid.trim(),
+                        "alterId": server.alter_id,
+                        "security": cipher
+                    }]
+                }]
+            }))
+        }
+        ServerKind::Trojan => Ok(json!({
+            "servers": [{
+                "address": server.host,
+                "port": server.port,
+                "password": server.password
+            }]
+        })),
+        ServerKind::Shadowsocks => Ok(json!({
+            "servers": [{
+                "address": server.host,
+                "port": server.port,
+                "method": server.method.trim(),
+                "password": server.password
+            }]
+        })),
+        ServerKind::Hysteria2 => Err(
+            "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер."
+                .into(),
+        ),
+    }
+}
+
+fn xray_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String> {
+    if server.kind == ServerKind::Hysteria2 {
+        return Err(
+            "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер."
+                .into(),
+        );
+    }
+    let mut inbounds = Vec::new();
+    if prefs.mode.uses_tun() {
+        inbounds.push(json!({
+            "tag": "tun-in",
+            "protocol": "tun",
+            "settings": {
+                "name": TUN_NAME,
+                "mtu": TUN_MTU,
+                "gateway": [TUN_ADDRESS_V4, TUN_ADDRESS_V6],
+                "autoSystemRoutingTable": ["0.0.0.0/0", "::/0"],
+                "autoOutboundsInterface": "auto"
+            }
+        }));
+    }
+    if prefs.mode.has_proxy() {
+        inbounds.push(json!({
+            "tag": "socks-in",
+            "listen": "127.0.0.1",
+            "port": prefs.port,
+            "protocol": "socks",
+            "settings": { "auth": "noauth", "udp": true }
+        }));
+        inbounds.push(json!({
+            "tag": "http-in",
+            "listen": "127.0.0.1",
+            "port": prefs.port + 1,
+            "protocol": "http",
+            "settings": {}
+        }));
+    }
+
+    let protocol = match server.kind {
+        ServerKind::Vless => "vless",
+        ServerKind::Vmess => "vmess",
+        ServerKind::Trojan => "trojan",
+        ServerKind::Shadowsocks => "shadowsocks",
+        ServerKind::Hysteria2 => unreachable!("checked by xray_settings"),
+    };
+    let mut outbound = Map::new();
+    outbound.insert("tag".into(), json!("proxy"));
+    outbound.insert("protocol".into(), json!(protocol));
+    outbound.insert("settings".into(), xray_settings(server)?);
+    if server.kind != ServerKind::Shadowsocks {
+        outbound.insert("streamSettings".into(), xray_stream_settings(server)?);
+    }
+
+    Ok(json!({
+        "log": { "loglevel": "warning" },
+        "inbounds": inbounds,
+        "outbounds": [Value::Object(outbound)],
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": [{
+                "type": "field",
+                "network": "tcp,udp",
+                "outboundTag": "proxy"
+            }]
+        }
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// sing-box
+// ---------------------------------------------------------------------------
+
+fn sing_box_transport(server: &Server) -> Result<Option<Value>, String> {
+    let host_header = server.host_header.trim();
+    match server.transport {
+        Transport::Tcp => Ok(None),
+        Transport::Ws => {
+            let mut transport = Map::new();
+            transport.insert("type".into(), json!("ws"));
+            transport.insert("path".into(), json!(non_empty_path(&server.path)));
+            if !host_header.is_empty() {
+                transport.insert("headers".into(), json!({ "Host": host_header }));
+            }
+            Ok(Some(Value::Object(transport)))
+        }
+        Transport::Grpc => Ok(Some(json!({
+            "type": "grpc",
+            "service_name": server.service_name.trim()
+        }))),
+        Transport::Http => {
+            let mut transport = Map::new();
+            transport.insert("type".into(), json!("http"));
+            transport.insert("path".into(), json!(non_empty_path(&server.path)));
+            if !host_header.is_empty() {
+                transport.insert("host".into(), json!([host_header]));
+            }
+            Ok(Some(Value::Object(transport)))
+        }
+        Transport::HttpUpgrade => {
+            let mut transport = Map::new();
+            transport.insert("type".into(), json!("httpupgrade"));
+            transport.insert("path".into(), json!(non_empty_path(&server.path)));
+            if !host_header.is_empty() {
+                transport.insert("host".into(), json!(host_header));
+            }
+            Ok(Some(Value::Object(transport)))
+        }
+    }
+}
+
+fn sing_box_tls(server: &Server, force_enabled: bool) -> Result<Option<Value>, String> {
+    if !server.tls && !server.reality && !force_enabled {
+        return Ok(None);
+    }
+    let mut tls = Map::new();
+    tls.insert("enabled".into(), json!(true));
+    tls.insert("server_name".into(), json!(effective_sni(server)));
+    if server.insecure {
+        tls.insert("insecure".into(), json!(true));
+    }
+    let alpn = split_alpn(&server.alpn);
+    if !alpn.is_empty() {
+        tls.insert("alpn".into(), json!(alpn));
+    }
+    if server.reality {
+        if server.public_key.trim().is_empty() {
+            return Err("В ссылке Reality не указан публичный ключ (pbk)".into());
+        }
+        let fingerprint = if server.fingerprint.trim().is_empty() {
+            "chrome"
+        } else {
+            server.fingerprint.trim()
+        };
+        tls.insert(
+            "utls".into(),
+            json!({ "enabled": true, "fingerprint": fingerprint }),
+        );
+        tls.insert(
+            "reality".into(),
+            json!({
+                "enabled": true,
+                "public_key": server.public_key.trim(),
+                "short_id": server.short_id.trim()
+            }),
+        );
+    } else if !server.fingerprint.trim().is_empty() {
+        tls.insert(
+            "utls".into(),
+            json!({ "enabled": true, "fingerprint": server.fingerprint.trim() }),
+        );
+    }
+    Ok(Some(Value::Object(tls)))
+}
+
+fn sing_box_outbound(server: &Server) -> Result<Value, String> {
+    let mut outbound = Map::new();
+    outbound.insert("tag".into(), json!("proxy"));
+    match server.kind {
+        ServerKind::Vless => {
+            outbound.insert("type".into(), json!("vless"));
+            outbound.insert("server".into(), json!(server.host));
+            outbound.insert("server_port".into(), json!(server.port));
+            outbound.insert("uuid".into(), json!(server.uuid.trim()));
+            outbound.insert("packet_encoding".into(), json!("xudp"));
+            if !server.flow.trim().is_empty() {
+                outbound.insert("flow".into(), json!(server.flow.trim()));
+            }
+            if let Some(tls) = sing_box_tls(server, false)? {
+                outbound.insert("tls".into(), tls);
+            }
+            if let Some(transport) = sing_box_transport(server)? {
+                outbound.insert("transport".into(), transport);
+            }
+        }
+        ServerKind::Vmess => {
+            outbound.insert("type".into(), json!("vmess"));
+            outbound.insert("server".into(), json!(server.host));
+            outbound.insert("server_port".into(), json!(server.port));
+            outbound.insert("uuid".into(), json!(server.uuid.trim()));
+            outbound.insert(
+                "security".into(),
+                json!(if server.security.trim().is_empty() {
+                    "auto"
+                } else {
+                    server.security.trim()
+                }),
+            );
+            outbound.insert("alter_id".into(), json!(server.alter_id));
+            if let Some(tls) = sing_box_tls(server, false)? {
+                outbound.insert("tls".into(), tls);
+            }
+            if let Some(transport) = sing_box_transport(server)? {
+                outbound.insert("transport".into(), transport);
+            }
+        }
+        ServerKind::Trojan => {
+            outbound.insert("type".into(), json!("trojan"));
+            outbound.insert("server".into(), json!(server.host));
+            outbound.insert("server_port".into(), json!(server.port));
+            outbound.insert("password".into(), json!(server.password));
+            if let Some(tls) = sing_box_tls(server, true)? {
+                outbound.insert("tls".into(), tls);
+            }
+            if let Some(transport) = sing_box_transport(server)? {
+                outbound.insert("transport".into(), transport);
+            }
+        }
+        ServerKind::Shadowsocks => {
+            outbound.insert("type".into(), json!("shadowsocks"));
+            outbound.insert("server".into(), json!(server.host));
+            outbound.insert("server_port".into(), json!(server.port));
+            outbound.insert("method".into(), json!(server.method.trim()));
+            outbound.insert("password".into(), json!(server.password));
+        }
+        ServerKind::Hysteria2 => {
+            outbound.insert("type".into(), json!("hysteria2"));
+            outbound.insert("server".into(), json!(server.host));
+            outbound.insert("server_port".into(), json!(server.port));
+            outbound.insert("password".into(), json!(server.password));
+            if !server.obfs.trim().is_empty() {
+                outbound.insert(
+                    "obfs".into(),
+                    json!({
+                        "type": server.obfs.trim(),
+                        "password": server.obfs_password
+                    }),
+                );
+            }
+            if let Some(tls) = sing_box_tls(server, true)? {
+                outbound.insert("tls".into(), tls);
+            }
+        }
+    }
+    Ok(Value::Object(outbound))
+}
+
+fn sing_box_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String> {
+    let mut inbounds = Vec::new();
+    if prefs.mode.uses_tun() {
+        inbounds.push(json!({
+            "type": "tun",
+            "tag": "tun-in",
+            "interface_name": TUN_NAME,
+            "address": [TUN_ADDRESS_V4, TUN_ADDRESS_V6],
+            "mtu": TUN_MTU,
+            "auto_route": true,
+            "strict_route": false,
+            "stack": "mixed"
+        }));
+    }
+    if prefs.mode.has_proxy() {
+        inbounds.push(json!({
+            "type": "mixed",
+            "tag": "mixed-in",
+            "listen": "127.0.0.1",
+            "listen_port": prefs.port
+        }));
+    }
+    let outbound = sing_box_outbound(server)?;
+    let mut root = Map::new();
+    root.insert("log".into(), json!({ "level": "warn" }));
+    root.insert("inbounds".into(), Value::Array(inbounds));
+    root.insert("outbounds".into(), json!([outbound]));
+    if prefs.mode.uses_tun() {
+        root.insert(
+            "route".into(),
+            json!({
+                "auto_detect_interface": true,
+                "final": "proxy"
+            }),
+        );
+    }
+    Ok(Value::Object(root))
+}
+
+/// Checks that the proxy port (and HTTP port for Xray) is free on loopback.
+/// Returns the busy port on failure.
+pub fn check_proxy_ports(prefs: &ConnectionPrefs) -> Result<(), u16> {
+    if !prefs.mode.has_proxy() {
+        return Ok(());
+    }
+    if std::net::TcpListener::bind(("127.0.0.1", prefs.port)).is_err() {
+        return Err(prefs.port);
+    }
+    if prefs.engine == Engine::Xray
+        && std::net::TcpListener::bind(("127.0.0.1", prefs.port + 1)).is_err()
+    {
+        return Err(prefs.port + 1);
+    }
+    Ok(())
+}
+
+/// Short hint about where the local proxy listens.
+pub fn proxy_hint(prefs: &ConnectionPrefs) -> String {
+    match (prefs.mode.has_proxy(), prefs.engine) {
+        (true, Engine::SingBox) => {
+            format!("Локальный прокси: 127.0.0.1:{} (SOCKS и HTTP)", prefs.port)
+        }
+        (true, Engine::Xray) => format!(
+            "Локальный прокси: 127.0.0.1:{} (SOCKS) и 127.0.0.1:{} (HTTP)",
+            prefs.port,
+            prefs.port + 1
+        ),
+        (false, _) => format!("TUN-интерфейс {TUN_NAME}, локальный прокси не открывается"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ConnectionMode, ConnectionPrefs, Engine, ServerKind, Transport};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+    fn vless(transport: Transport) -> Server {
+        Server {
+            id: 1,
+            name: "VLESS".into(),
+            kind: ServerKind::Vless,
+            host: "203.0.113.10".into(),
+            port: 443,
+            uuid: "11111111-2222-3333-4444-555555555555".into(),
+            flow: "xtls-rprx-vision".into(),
+            transport,
+            tls: true,
+            reality: true,
+            sni: "example.com".into(),
+            fingerprint: "chrome".into(),
+            public_key: "iBu-5og3eq0EeoTehqoz01PBjJhx23rjHziInCM9Jw0".into(),
+            short_id: "c6c91a4bb11e741c".into(),
+            ..Default::default()
+        }
+    }
+
+    fn sample_servers() -> Vec<Server> {
+        let mut ws = vless(Transport::Ws);
+        ws.flow.clear();
+        ws.reality = false;
+        ws.public_key.clear();
+        ws.short_id.clear();
+        ws.host_header = "example.com".into();
+        ws.path = "/ws".into();
+        ws.alpn = "h2,http/1.1".into();
+
+        let mut grpc = vless(Transport::Grpc);
+        grpc.flow.clear();
+        grpc.tls = true;
+        grpc.reality = false;
+        grpc.public_key.clear();
+        grpc.short_id.clear();
+        grpc.service_name = "svc".into();
+
+        let mut upgrade = vless(Transport::HttpUpgrade);
+        upgrade.flow.clear();
+        upgrade.reality = false;
+        upgrade.public_key.clear();
+        upgrade.short_id.clear();
+        upgrade.path = "/up".into();
+        upgrade.host_header = "example.com".into();
+
+        let vmess = Server {
+            id: 5,
+            name: "VMess".into(),
+            kind: ServerKind::Vmess,
+            host: "203.0.113.11".into(),
+            port: 443,
+            uuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into(),
+            alter_id: 0,
+            security: "auto".into(),
+            transport: Transport::Ws,
+            path: "/vm".into(),
+            host_header: "vm.example.com".into(),
+            tls: true,
+            sni: "vm.example.com".into(),
+            ..Default::default()
+        };
+        let trojan = Server {
+            id: 6,
+            name: "Trojan".into(),
+            kind: ServerKind::Trojan,
+            host: "203.0.113.12".into(),
+            port: 443,
+            password: "trojan-pw".into(),
+            transport: Transport::Grpc,
+            service_name: "grpc-svc".into(),
+            tls: true,
+            sni: "tr.example.com".into(),
+            ..Default::default()
+        };
+        let ss = Server {
+            id: 7,
+            name: "SS".into(),
+            kind: ServerKind::Shadowsocks,
+            host: "203.0.113.13".into(),
+            port: 8388,
+            method: "aes-256-gcm".into(),
+            password: "ss-pw".into(),
+            ..Default::default()
+        };
+        let hy2 = Server {
+            id: 8,
+            name: "Hysteria2".into(),
+            kind: ServerKind::Hysteria2,
+            host: "203.0.113.14".into(),
+            port: 443,
+            password: "hy-pw".into(),
+            tls: true,
+            sni: "hy.example.com".into(),
+            alpn: "h3".into(),
+            obfs: "salamander".into(),
+            obfs_password: "obfs-pw".into(),
+            ..Default::default()
+        };
+        vec![
+            vless(Transport::Tcp),
+            ws,
+            grpc,
+            upgrade,
+            vmess,
+            trojan,
+            ss,
+            hy2,
+        ]
+    }
+
+    fn find_bin(engine: Engine) -> Option<PathBuf> {
+        let env_key = match engine {
+            Engine::Xray => "MECTA_XRAY_BIN",
+            Engine::SingBox => "MECTA_SINGBOX_BIN",
+        };
+        if let Ok(path) = std::env::var(env_key)
+            && PathBuf::from(&path).is_file()
+        {
+            return Some(PathBuf::from(path));
+        }
+        let fallback = match engine {
+            Engine::Xray => "/opt/happ/bin/core/xray",
+            Engine::SingBox => "/opt/happ/bin/tun/sing-box",
+        };
+        let path = PathBuf::from(fallback);
+        path.is_file().then_some(path)
+    }
+
+    fn validate(engine: Engine, config: &Value) -> Result<(), String> {
+        let Some(bin) = find_bin(engine) else {
+            return Ok(());
+        };
+        let dir = std::env::temp_dir().join(format!("mecta-config-tests-{}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let n = NEXT_FILE.fetch_add(1, Ordering::SeqCst);
+        let path = dir.join(format!("config-{n}.json"));
+        fs::write(&path, serde_json::to_vec_pretty(config).unwrap()).map_err(|err| err.to_string())?;
+        let output = match engine {
+            Engine::Xray => Command::new(bin).args(["run", "-test", "-c"]).arg(&path).output(),
+            Engine::SingBox => Command::new(bin).args(["check", "-c"]).arg(&path).output(),
+        }
+        .map_err(|err| err.to_string())?;
+        let _ = fs::remove_file(&path);
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{engine:?} rejected config:\nstdout: {}\nstderr: {}\nconfig: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+                serde_json::to_string_pretty(config).unwrap()
+            ))
+        }
+    }
+
+    #[test]
+    fn xray_configs_pass_xray_check() {
+        for server in sample_servers() {
+            if server.kind == ServerKind::Hysteria2 {
+                continue;
+            }
+            for mode in ConnectionMode::ALL {
+                let prefs = ConnectionPrefs {
+                    engine: Engine::Xray,
+                    mode,
+                    port: 17890,
+                };
+                let config = generate_config(&server, &prefs).unwrap();
+                validate(Engine::Xray, &config).unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
+            }
+        }
+    }
+
+    #[test]
+    fn sing_box_configs_pass_sing_box_check() {
+        for server in sample_servers() {
+            for mode in ConnectionMode::ALL {
+                let prefs = ConnectionPrefs {
+                    engine: Engine::SingBox,
+                    mode,
+                    port: 17890,
+                };
+                let config = generate_config(&server, &prefs).unwrap();
+                validate(Engine::SingBox, &config).unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
+            }
+        }
+    }
+
+    #[test]
+    fn xray_rejects_hysteria2() {
+        let hy2 = sample_servers().into_iter().find(|s| s.kind == ServerKind::Hysteria2).unwrap();
+        let prefs = ConnectionPrefs {
+            engine: Engine::Xray,
+            mode: ConnectionMode::Proxy,
+            port: 17890,
+        };
+        assert!(generate_config(&hy2, &prefs).is_err());
+    }
+
+    #[test]
+    fn modes_add_and_omit_inbounds() {
+        let server = vless(Transport::Tcp);
+        let proxy = ConnectionPrefs {
+            engine: Engine::Xray,
+            mode: ConnectionMode::Proxy,
+            port: 17890,
+        };
+        let tun = ConnectionPrefs {
+            engine: Engine::Xray,
+            mode: ConnectionMode::Tun,
+            port: 17890,
+        };
+        let mixed = ConnectionPrefs {
+            engine: Engine::Xray,
+            mode: ConnectionMode::Mixed,
+            port: 17890,
+        };
+        let x_proxy = generate_config(&server, &proxy).unwrap();
+        let x_tun = generate_config(&server, &tun).unwrap();
+        let x_mixed = generate_config(&server, &mixed).unwrap();
+        let tags = |cfg: &Value| -> Vec<String> {
+            cfg["inbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["tag"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(tags(&x_proxy), ["socks-in", "http-in"]);
+        assert_eq!(tags(&x_tun), ["tun-in"]);
+        assert_eq!(tags(&x_mixed), ["tun-in", "socks-in", "http-in"]);
+        assert_eq!(x_mixed["inbounds"][0]["settings"]["name"], TUN_NAME);
+        assert_eq!(x_mixed["inbounds"][1]["port"], 17890);
+        assert_eq!(x_mixed["inbounds"][2]["port"], 17891);
+        assert!(x_mixed["inbounds"][0]["settings"]["autoSystemRoutingTable"].is_array());
+
+        let sb_proxy = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::SingBox,
+                ..proxy
+            },
+        )
+        .unwrap();
+        let sb_tun = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::SingBox,
+                ..tun
+            },
+        )
+        .unwrap();
+        let sb_mixed = generate_config(
+            &server,
+            &ConnectionPrefs {
+                engine: Engine::SingBox,
+                ..mixed
+            },
+        )
+        .unwrap();
+        let sb_types = |cfg: &Value| -> Vec<String> {
+            cfg["inbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["type"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(sb_types(&sb_proxy), ["mixed"]);
+        assert_eq!(sb_types(&sb_tun), ["tun"]);
+        assert_eq!(sb_types(&sb_mixed), ["tun", "mixed"]);
+        assert_eq!(sb_mixed["inbounds"][0]["interface_name"], TUN_NAME);
+        assert_eq!(sb_mixed["inbounds"][0]["auto_route"], true);
+        assert_eq!(sb_mixed["route"]["auto_detect_interface"], true);
+        assert!(sb_proxy.get("route").is_none());
+        assert_eq!(sb_mixed["inbounds"][1]["listen_port"], 17890);
+    }
+
+    #[test]
+    fn reality_requires_public_key() {
+        let mut server = vless(Transport::Tcp);
+        server.public_key.clear();
+        let prefs = ConnectionPrefs {
+            engine: Engine::SingBox,
+            mode: ConnectionMode::Proxy,
+            port: 17890,
+        };
+        assert!(generate_config(&server, &prefs).is_err());
+    }
+
+    #[test]
+    fn resolve_server_keeps_hostname_for_tls_sni() {
+        let mut server = vless(Transport::Tcp);
+        server.host = "localhost".into();
+        server.sni.clear();
+        let resolved = resolve_server(&server).unwrap();
+        assert!(resolved.host.parse::<IpAddr>().is_ok());
+        assert_eq!(resolved.sni, "localhost");
+        assert_eq!(resolved.host_header, "localhost");
+
+        // IP addresses are left alone.
+        let unchanged = resolve_server(&vless(Transport::Tcp)).unwrap();
+        assert_eq!(unchanged, vless(Transport::Tcp));
+    }
+}
