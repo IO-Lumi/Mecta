@@ -8,8 +8,6 @@
 
 A modern VPN client. No drama, just connection.
 
-[Features](#features) · [Installation](#installation) · [Contributing](#contributing)
-
 </div>
 
 ---
@@ -66,7 +64,7 @@ See [LICENSE](https://github.com/na-raika/Mecta/blob/main/LICENSE) for licensing
 
 ### MECTA
 
-**Less bullshit. More control.**
+**With bullshit. Less control.**
 
 <sub>Made with questionable amounts of caffeine.</sub>
 
