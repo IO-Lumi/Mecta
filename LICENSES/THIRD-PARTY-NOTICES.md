@@ -18,16 +18,6 @@ IO Lumi acknowledges the work of these developers and respects the licensing ter
 
 Xray-core is distributed under its original license. Its copyright notices and license terms remain applicable.
 
-### sing-box
-
-- Project: sing-box
-- Repository: [https://github.com/SagerNet/sing-box](https://github.com/SagerNet/sing-box)
-- License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
-- Copyright: Respective copyright holders
-- License text: `LICENSES/GPL-3.0-or-later.txt`
-
-sing-box is distributed under its original license. Its copyright notices and license terms remain applicable.
-
 ## 2. ADDITIONAL COMPONENTS
 
 Additional third-party libraries, frameworks, tools, and assets may be included in MECTA.
