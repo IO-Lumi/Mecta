@@ -1,3 +1,4 @@
+
 # MECTA
 
 <div align="center">
@@ -32,13 +33,29 @@ With bullshit
 
 ## Installation
 
-Check release
+Not ready yet. Good things take time.
 
 ## Development
 
 MECTA is currently under active development.
 
 Expect new features, occasional bugs and the occasional questionable decision. That's part of the process.
+
+### Build from source (Windows x64)
+
+Requirements: Rust (MSVC toolchain + Visual Studio C++ Build Tools) and the engine binaries.
+
+```powershell
+# 1. Engine binaries into %APPDATA%\Mecta\bin (sing-box + Xray)
+powershell -ExecutionPolicy Bypass -File scripts\get-engines.ps1
+
+# 2. Build and run
+cargo run --release
+
+# binary: target\release\mecta.exe
+```
+
+Settings and subscriptions live in `%APPDATA%\Mecta\config.json`. On Windows, TUN mode needs Mecta started as administrator; proxy and mixed modes work without elevation.
 
 ## Contributing
 
@@ -61,3 +78,4 @@ See [LICENSE](https://github.com/na-raika/Mecta/blob/main/LICENSE) for licensing
 <sub>Made with questionable amounts of caffeine.</sub>
 
 </div>
+>>>>>>> 83e52c1 (Update Mecta)

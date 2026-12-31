@@ -1209,6 +1209,10 @@ impl App for Mecta {
 }
 
 fn main() -> Result<(), String> {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| "Failed to install TLS crypto provider".to_string())?;
+
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some(runtime::HELPER_FLAG) {
         let rest: Vec<String> = args.collect();

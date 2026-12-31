@@ -12,7 +12,18 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 resvg = { version = "0.50.0", default-features = false }
 rfd = "0.18"
-ureq = { version = "3.6", features = ["socks-proxy"] }
+ureq = { version = "3.6", default-features = false, features = [
+    "rustls-no-provider",
+    "rustls-webpki-roots",
+    "socks-proxy",
+    "gzip"
+] }
+
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "tls12"
+] }
 base64 = "0.22"
 getrandom = "0.4"
 arboard = "3.7"
