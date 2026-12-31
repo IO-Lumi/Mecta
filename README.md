@@ -32,7 +32,7 @@ With bullshit
 
 ## Installation
 
-Not ready yet. Good things take time.
+Check release
 
 ## Development
 
