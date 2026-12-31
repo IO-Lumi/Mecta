@@ -7,12 +7,33 @@ use std::time::Duration;
 use rust_glass::accessibility::{Action, Role};
 use rust_glass::context::Cursor;
 use rust_glass::prelude::*;
+use rust_glass::Painter;
 use rust_glass::text::{TextLayout, TextStyle};
 use rust_glass::widgets::button::tinted;
 use rust_glass::widgets::press::PressEffect;
 
 use crate::blocks;
+use crate::i18n::{self, tr};
 use crate::state::{Server, Subscription, TileSize};
+
+/// Family name of the bundled Apple-like interface font.
+pub const UI_FONT: &str = "Inter";
+
+/// Registers the bundled fonts and switches the interface to Inter.
+/// Safe to call once during app setup.
+pub fn load_fonts(ctx: &mut Context) {
+    for bytes in [
+        &include_bytes!("../assets/fonts/Inter-Regular.ttf")[..],
+        &include_bytes!("../assets/fonts/Inter-Medium.ttf")[..],
+        &include_bytes!("../assets/fonts/Inter-SemiBold.ttf")[..],
+        &include_bytes!("../assets/fonts/Inter-Bold.ttf")[..],
+        &include_bytes!("../assets/fonts/Emoji.ttf")[..],
+        &include_bytes!("../assets/fonts/Pacifico-Regular.ttf")[..],
+    ] {
+        ctx.text.add_font(bytes.to_vec());
+    }
+    ctx.text.sans = UI_FONT.to_string();
+}
 
 /// The surface of a [`GlassButton`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -387,32 +408,43 @@ pub fn subscription_tile(
 
     let (status, status_color, status_a11y) = if loading {
         (
-            "Загрузка серверов…".to_string(),
+            tr("Загрузка серверов…", "Loading servers…").to_string(),
             accent,
-            "Загрузка серверов".to_string(),
+            tr("Загрузка серверов", "Loading servers").to_string(),
         )
     } else if let Some(err) = error {
-        (
-            format!("Ошибка обновления: {err}"),
-            danger,
-            format!("Ошибка обновления: {err}"),
-        )
+        let msg = if i18n::is_english() {
+            format!("Update error: {err}")
+        } else {
+            format!("Ошибка обновления: {err}")
+        };
+        (msg.clone(), danger, msg)
     } else if sub.servers.is_empty() {
         (
-            "Серверы не загружены — нажмите «Обновить»".to_string(),
+            tr(
+                "Серверы не загружены — нажмите «Обновить»",
+                "Servers not loaded — press “Refresh”",
+            )
+            .to_string(),
             secondary.fade(0.85),
-            "Серверы не загружены".to_string(),
+            tr("Серверы не загружены", "Servers not loaded").to_string(),
         )
     } else {
         let server = sub
             .selected_server()
-            .map(|s| s.name.as_str())
-            .unwrap_or("сервер не выбран");
-        (
-            format!("Серверов: {} · {}", sub.servers.len(), server),
-            secondary,
-            format!("Серверов: {}", sub.servers.len()),
-        )
+            .map(|s| server_name_without_country(&s.name))
+            .unwrap_or(tr("сервер не выбран", "no server selected"));
+        let status = if i18n::is_english() {
+            format!("Servers: {} · {}", sub.servers.len(), server)
+        } else {
+            format!("Серверов: {} · {}", sub.servers.len(), server)
+        };
+        let a11y = if i18n::is_english() {
+            format!("Servers: {}", sub.servers.len())
+        } else {
+            format!("Серверов: {}", sub.servers.len())
+        };
+        (status, secondary, a11y)
     };
     let detail = sub
         .selected_server()
@@ -492,22 +524,25 @@ pub fn subscription_tile(
                 ui.horizontal_centered(|ui| {
                     let refresh = ui
                         .add(GlassButton::icon_only(Icon::Download).small())
-                        .on_hover_text(ui, "Обновить серверы");
-                    ui.ctx.access_label(refresh.id, "Обновить подписку");
+                        .on_hover_text(ui, tr("Обновить серверы", "Refresh servers"));
+                    ui.ctx.access_label(
+                        refresh.id,
+                        tr("Обновить подписку", "Refresh subscription"),
+                    );
                     if refresh.clicked() && !loading {
                         action = TileAction::Refresh;
                     }
                     let edit = ui
                         .add(GlassButton::icon_only(Icon::Pencil).small())
-                        .on_hover_text(ui, "Изменить");
-                    ui.ctx.access_label(edit.id, "Изменить подписку");
+                        .on_hover_text(ui, tr("Изменить", "Edit"));
+                    ui.ctx.access_label(edit.id, tr("Изменить подписку", "Edit subscription"));
                     if edit.clicked() {
                         action = TileAction::Edit;
                     }
                     let delete = ui
                         .add(GlassButton::icon_only(Icon::Trash).small().tinted(Color::RED))
-                        .on_hover_text(ui, "Удалить");
-                    ui.ctx.access_label(delete.id, "Удалить подписку");
+                        .on_hover_text(ui, tr("Удалить", "Delete"));
+                    ui.ctx.access_label(delete.id, tr("Удалить подписку", "Delete subscription"));
                     if delete.clicked() {
                         action = TileAction::Delete;
                     }
@@ -524,7 +559,7 @@ pub fn subscription_tile(
             if picked != TileAction::None {
                 action = picked;
             }
-            let hint = fit_text(ui, "Выберите размер блока", &TextStyle::new(12.5), width);
+            let hint = fit_text(ui, tr("Выберите размер блока", "Choose block size"), &TextStyle::new(12.5), width);
             let hr = ui.allocate(hint.size);
             ui.painter()
                 .text(vec2(hr.min.x + 1.0, hr.min.y), &hint, secondary);
@@ -657,7 +692,7 @@ fn size_chips(
             ui.ctx.cursor = Cursor::Pointer;
         }
         if let Some(node) = ui.access(cid, Role::RadioButton, r) {
-            node.label(TileSize::NAMES[i]).selected(current == size);
+            node.label(TileSize::localized_names()[i]).selected(current == size);
         }
         let hv = ui.ctx.animate_bool(cid.with("hover"), resp.hovered, Tuning::SNAP);
         let selected = current == size;
@@ -716,12 +751,21 @@ fn server_preview(
     let n = sub.servers.len();
     if n == 0 {
         let (text, color) = if loading {
-            ("Загрузка серверов…".to_string(), accent)
+            (tr("Загрузка серверов…", "Loading servers…").to_string(), accent)
         } else if let Some(err) = error {
-            (format!("Ошибка: {err}"), danger)
+            let msg = if i18n::is_english() {
+                format!("Error: {err}")
+            } else {
+                format!("Ошибка: {err}")
+            };
+            (msg, danger)
         } else {
             (
-                "Нажмите «Обновить», чтобы загрузить серверы".to_string(),
+                tr(
+                    "Нажмите «Обновить», чтобы загрузить серверы",
+                    "Press “Refresh” to load servers",
+                )
+                .to_string(),
                 secondary.fade(0.85),
             )
         };
@@ -737,7 +781,11 @@ fn server_preview(
         return;
     }
 
-    let title = format!("Серверы · {n}");
+    let title = if i18n::is_english() {
+        format!("Servers · {n}")
+    } else {
+        format!("Серверы · {n}")
+    };
     let tl = ui.layout_text(&title, &TextStyle::new(11.5).weight(Weight::Semibold));
     {
         let mut p = ui.painter();
@@ -767,10 +815,12 @@ fn server_preview(
     for server in sub.servers.iter().skip(start).take(rows) {
         let row = Rect::from_min_size(vec2(inner.min.x, y), vec2(inner.width(), row_h));
         let selected = selected_id == Some(server.id);
-        let name_max = (row.width() - 30.0 - 176.0).max(50.0);
+        let code = country_code_prefix(&server.name);
+        let flag_shift = if code.is_some() { 28.0 } else { 0.0 };
+        let name_max = (row.width() - 30.0 - 176.0 - flag_shift).max(50.0);
         let name = fit_text(
             ui,
-            &server.name,
+            server_name_without_country(&server.name),
             &TextStyle::new(13.0).weight(Weight::Semibold),
             name_max,
         );
@@ -790,8 +840,15 @@ fn server_preview(
             } else {
                 p.stroke(circle, Corner::Capsule, 1.4, secondary.alpha(0.65));
             }
+            if let Some(code) = code.as_deref() {
+                draw_server_flag(
+                    &mut p,
+                    code,
+                    Rect::from_center_size(vec2(row.min.x + 40.0 + flag_shift, row.center().y), vec2(22.0, 14.0)),
+                );
+            }
             p.text(
-                vec2(row.min.x + 29.0, row.center().y - name.size.y * 0.5),
+                vec2(row.min.x + 29.0 + flag_shift, row.center().y - name.size.y * 0.5),
                 &name,
                 if selected { text_color } else { text_color.fade(0.88) },
             );
@@ -808,7 +865,11 @@ fn server_preview(
     }
     let hidden = n.saturating_sub(rows);
     if hidden > 0 && y + 16.0 <= inner.max.y + 1.0 {
-        let more = format!("+ ещё {hidden}");
+        let more = if i18n::is_english() {
+            format!("+ {hidden} more")
+        } else {
+            format!("+ ещё {hidden}")
+        };
         let l = ui.layout_text(&more, &TextStyle::new(11.5).weight(Weight::Medium));
         ui.painter().text(
             vec2(inner.min.x + 29.0, y),
@@ -841,6 +902,302 @@ pub fn fit_text(ui: &mut Ui, text: &str, style: &TextStyle, max_width: f32) -> R
     let mut out: String = chars[..lo].iter().collect();
     out.push('…');
     ui.layout_text(&out, style)
+}
+
+/// Returns the two-letter country prefix used by the subscription provider.
+/// The prefix is kept out of the text layout because Windows emoji fonts vary
+/// between machines and can turn country flags into two plain letters.
+pub fn country_code_prefix(name: &str) -> Option<String> {
+    let trimmed = name.trim_start();
+    let (_, first) = trimmed.char_indices().next()?;
+    let (second_start, second) = trimmed.char_indices().nth(1)?;
+    let mut end = second_start + second.len_utf8();
+
+    // Some subscription providers already put a regional-indicator flag in
+    // the remark. Windows may show that pair as the plain letters FI or DE.
+    let regional = |ch: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&ch);
+    let (first, second) = if first.is_ascii_alphabetic() && second.is_ascii_alphabetic() {
+        (first.to_ascii_uppercase(), second.to_ascii_uppercase())
+    } else if regional(first) && regional(second) {
+        (
+            char::from_u32('A' as u32 + first as u32 - 0x1F1E6)?,
+            char::from_u32('A' as u32 + second as u32 - 0x1F1E6)?,
+        )
+    } else {
+        return None;
+    };
+
+    // Accept an optional variation selector and require a real separator
+    // after the two-letter prefix. This avoids treating names such as WIFI as
+    // country-coded names.
+    if let Some((selector_start, selector)) = trimmed.char_indices().nth(2)
+        && selector == '\u{FE0F}'
+    {
+        end = selector_start + selector.len_utf8();
+    }
+    if let Some(next) = trimmed[end..].chars().next()
+        && !next.is_whitespace()
+    {
+        return None;
+    }
+    Some(format!("{first}{second}"))
+}
+
+/// Removes the provider's country prefix before the name is laid out.
+pub fn server_name_without_country(name: &str) -> &str {
+    let trimmed = name.trim_start();
+    let Some((end, _)) = leading_country_prefix(trimmed) else {
+        return name;
+    };
+    trimmed[end..].trim_start()
+}
+
+fn leading_country_prefix(name: &str) -> Option<(usize, String)> {
+    let trimmed = name.trim_start();
+    let code = country_code_prefix(trimmed)?;
+    let mut chars = trimmed.char_indices();
+    let (_, first) = chars.next()?;
+    let (second_start, second) = chars.next()?;
+    let mut end = second_start + second.len_utf8();
+    if first.is_ascii_uppercase() && second.is_ascii_uppercase() {
+        // ASCII prefixes have exactly two bytes.
+    } else if let Some((selector_start, selector)) = chars.next()
+        && selector == '\u{FE0F}'
+    {
+        end = selector_start + selector.len_utf8();
+    }
+    if trimmed[end..].chars().next().is_some_and(|ch| !ch.is_whitespace()) {
+        return None;
+    }
+    Some((end, code))
+}
+
+fn horizontal_stripes(p: &mut Painter<'_>, rect: Rect, colors: &[Color]) {
+    let height = rect.height() / colors.len() as f32;
+    for (index, color) in colors.iter().copied().enumerate() {
+        let stripe = Rect::from_min_size(
+            vec2(rect.min.x, rect.min.y + height * index as f32),
+            vec2(rect.width(), if index + 1 == colors.len() {
+                rect.max.y - (rect.min.y + height * index as f32)
+            } else {
+                height + 0.2
+            }),
+        );
+        p.fill(stripe, 0.0, color);
+    }
+}
+
+fn vertical_stripes(p: &mut Painter<'_>, rect: Rect, colors: &[Color]) {
+    let width = rect.width() / colors.len() as f32;
+    for (index, color) in colors.iter().copied().enumerate() {
+        let stripe = Rect::from_min_size(
+            vec2(rect.min.x + width * index as f32, rect.min.y),
+            vec2(if index + 1 == colors.len() {
+                rect.max.x - (rect.min.x + width * index as f32)
+            } else {
+                width + 0.2
+            }, rect.height()),
+        );
+        p.fill(stripe, 0.0, color);
+    }
+}
+
+fn flag_cross(p: &mut Painter<'_>, rect: Rect, background: Color, cross: Color) {
+    p.fill(rect, 2.5, background);
+    let vertical = Rect::from_min_size(
+        vec2(rect.min.x + rect.width() * 0.36, rect.min.y),
+        vec2(rect.width() * 0.22, rect.height()),
+    );
+    let horizontal = Rect::from_min_size(
+        vec2(rect.min.x, rect.min.y + rect.height() * 0.36),
+        vec2(rect.width(), rect.height() * 0.22),
+    );
+    p.fill(vertical, 0.0, cross);
+    p.fill(horizontal, 0.0, cross);
+}
+
+/// Paints a small country flag without relying on Unicode emoji support.
+pub fn draw_server_flag(p: &mut Painter<'_>, code: &str, rect: Rect) {
+    let frame = rect.shrink(0.6);
+    let white = Color::hex(0xF7F7F7);
+    let black = Color::hex(0x161616);
+    let red = Color::hex(0xD92332);
+    let dark_red = Color::hex(0x8E1B2A);
+    let blue = Color::hex(0x1769AA);
+    let dark_blue = Color::hex(0x123C78);
+    let yellow = Color::hex(0xF4C542);
+    let green = Color::hex(0x1E9B50);
+    let orange = Color::hex(0xF28C28);
+
+    match code {
+        "RU" => horizontal_stripes(p, frame, &[white, blue, red]),
+        "NL" => horizontal_stripes(p, frame, &[red, white, blue]),
+        "DE" => horizontal_stripes(p, frame, &[black, red, yellow]),
+        "EE" => horizontal_stripes(p, frame, &[blue, black, white]),
+        "LT" => horizontal_stripes(p, frame, &[yellow, green, red]),
+        "LV" => {
+            p.fill(frame, 0.0, dark_red);
+            p.fill(
+                Rect::from_min_size(
+                    vec2(frame.min.x, frame.min.y + frame.height() * 0.38),
+                    vec2(frame.width(), frame.height() * 0.24),
+                ),
+                0.0,
+                white,
+            );
+        }
+        "FI" => flag_cross(p, frame, white, blue),
+        "SE" => flag_cross(p, frame, blue, yellow),
+        "DK" => flag_cross(p, frame, red, white),
+        "NO" => {
+            flag_cross(p, frame, red, white);
+            flag_cross(p, frame.shrink2(vec2(frame.width() * 0.16, frame.height() * 0.16)), red, blue);
+        }
+        "IS" => {
+            flag_cross(p, frame, blue, white);
+            flag_cross(p, frame.shrink2(vec2(frame.width() * 0.16, frame.height() * 0.16)), blue, red);
+        }
+        "FR" => vertical_stripes(p, frame, &[blue, white, red]),
+        "IT" => vertical_stripes(p, frame, &[green, white, red]),
+        "BE" => vertical_stripes(p, frame, &[black, yellow, red]),
+        "IE" => vertical_stripes(p, frame, &[green, white, orange]),
+        "MX" => vertical_stripes(p, frame, &[green, white, red]),
+        "PL" => horizontal_stripes(p, frame, &[white, red]),
+        "AT" => horizontal_stripes(p, frame, &[red, white, red]),
+        "HU" => horizontal_stripes(p, frame, &[red, white, green]),
+        "BG" => horizontal_stripes(p, frame, &[white, green, red]),
+        "RO" | "MD" => vertical_stripes(p, frame, &[blue, yellow, red]),
+        "UA" => horizontal_stripes(p, frame, &[blue, yellow]),
+        "ES" => horizontal_stripes(p, frame, &[red, yellow, red]),
+        "GR" => horizontal_stripes(p, frame, &[blue, white, blue, white, blue, white, blue, white, blue]),
+        "PT" => vertical_stripes(p, frame, &[green, red]),
+        "CH" => {
+            p.fill(frame, 2.5, red);
+            p.fill(
+                Rect::from_center_size(frame.center(), vec2(frame.width() * 0.22, frame.height() * 0.66)),
+                0.0,
+                white,
+            );
+            p.fill(
+                Rect::from_center_size(frame.center(), vec2(frame.width() * 0.58, frame.height() * 0.22)),
+                0.0,
+                white,
+            );
+        }
+        "CZ" => {
+            horizontal_stripes(p, frame, &[white, red]);
+            p.fill(
+                Rect::from_min_size(frame.min, vec2(frame.width() * 0.45, frame.height())),
+                0.0,
+                dark_blue,
+            );
+        }
+        "GB" => flag_cross(p, frame, dark_blue, white),
+        "GE" => {
+            p.fill(frame, 2.5, white);
+            flag_cross(p, frame, white, red);
+            let small = frame.shrink2(vec2(frame.width() * 0.5, frame.height() * 0.5));
+            flag_cross(p, small, white, red);
+        }
+        "TR" | "HK" => {
+            p.fill(frame, 2.5, red);
+            let disc = Rect::from_center_size(
+                vec2(frame.center().x - frame.width() * 0.08, frame.center().y),
+                Vec2::splat(frame.height() * 0.56),
+            );
+            p.fill(disc, Corner::Capsule, white);
+            let cut = Rect::from_center_size(
+                vec2(disc.center().x + frame.width() * 0.12, disc.center().y - frame.height() * 0.03),
+                Vec2::splat(frame.height() * 0.46),
+            );
+            p.fill(cut, Corner::Capsule, red);
+        }
+        "JP" => {
+            p.fill(frame, 2.5, white);
+            let disc = Rect::from_center_size(frame.center(), Vec2::splat(frame.height() * 0.60));
+            p.fill(disc, Corner::Capsule, red);
+        }
+        "KR" => {
+            p.fill(frame, 2.5, white);
+            let disc = Rect::from_center_size(frame.center(), Vec2::splat(frame.height() * 0.60));
+            p.fill(disc, Corner::Capsule, red);
+            p.fill(
+                Rect::from_center_size(disc.center() + vec2(1.3, 0.0), Vec2::splat(frame.height() * 0.60)),
+                Corner::Capsule,
+                blue,
+            );
+        }
+        "CN" | "VN" => {
+            p.fill(frame, 2.5, red);
+            let star = Rect::from_center_size(
+                vec2(frame.min.x + frame.width() * 0.30, frame.min.y + frame.height() * 0.35),
+                Vec2::splat(frame.height() * 0.24),
+            );
+            p.fill(star, Corner::Capsule, yellow);
+        }
+        "US" => {
+            horizontal_stripes(p, frame, &[red, white, red, white, red, white, red]);
+            p.fill(
+                Rect::from_min_size(frame.min, vec2(frame.width() * 0.46, frame.height() * 0.54)),
+                0.0,
+                dark_blue,
+            );
+        }
+        "CA" => {
+            vertical_stripes(p, frame, &[red, white, red]);
+            p.fill(
+                Rect::from_center_size(frame.center(), Vec2::splat(frame.height() * 0.34)),
+                Corner::Capsule,
+                red,
+            );
+        }
+        "AU" | "NZ" => {
+            p.fill(frame, 2.5, dark_blue);
+            flag_cross(p, frame, dark_blue, white);
+            p.fill(
+                Rect::from_min_size(frame.min, vec2(frame.width() * 0.43, frame.height() * 0.55)),
+                0.0,
+                blue,
+            );
+        }
+        "IN" => horizontal_stripes(p, frame, &[orange, white, green]),
+        "SG" => horizontal_stripes(p, frame, &[red, white]),
+        "TH" => horizontal_stripes(p, frame, &[red, white, blue, white, red]),
+        "AE" => {
+            horizontal_stripes(p, frame, &[green, white, black]);
+            p.fill(
+                Rect::from_min_size(frame.min, vec2(frame.width() * 0.25, frame.height())),
+                0.0,
+                red,
+            );
+        }
+        "IL" => {
+            p.fill(frame, 2.5, white);
+            p.fill(Rect::from_min_size(frame.min, vec2(frame.width(), frame.height() * 0.18)), 0.0, blue);
+            p.fill(Rect::from_min_size(vec2(frame.min.x, frame.max.y - frame.height() * 0.18), vec2(frame.width(), frame.height() * 0.18)), 0.0, blue);
+        }
+        "KZ" => {
+            p.fill(frame, 2.5, blue);
+            p.fill(Rect::from_min_size(vec2(frame.min.x, frame.max.y - frame.height() * 0.14), vec2(frame.width(), frame.height() * 0.14)), 0.0, yellow);
+        }
+        "BR" => {
+            p.fill(frame, 2.5, green);
+            p.fill(Rect::from_center_size(frame.center(), Vec2::splat(frame.height() * 0.58)), 0.0, yellow);
+            p.fill(Rect::from_center_size(frame.center(), Vec2::splat(frame.height() * 0.28)), Corner::Capsule, dark_blue);
+        }
+        _ => {
+            // Unknown provider codes still get a visible, consistent marker.
+            let first = code.as_bytes().first().copied().unwrap_or(b'A');
+            let second = code.as_bytes().get(1).copied().unwrap_or(b'B');
+            let colors = [
+                Color::hex(0x2563EB + ((first as u32) & 0x1F) * 0x010000),
+                Color::hex(0xF59E0B + ((second as u32) & 0x0F) * 0x000500),
+                Color::hex(0x16A34A),
+            ];
+            vertical_stripes(p, frame, &colors);
+        }
+    }
+    p.stroke(rect, 3.0, 0.6, Color::white(0.25));
 }
 
 /// One server in the picker sheet: a radio circle, name and protocol/address.
@@ -889,11 +1246,14 @@ pub fn server_row(ui: &mut Ui, key: (u64, u64), server: &Server, selected: bool)
         }
     }
 
-    let tx = rect.min.x + 42.0;
+    let code = country_code_prefix(&server.name);
+    let flag_shift = if code.is_some() { 28.0 } else { 0.0 };
+    let tx = rect.min.x + 42.0 + flag_shift;
     let max_text = (rect.max.x - tx - 12.0).max(40.0);
+    let display_name = server_name_without_country(&server.name);
     let name = fit_text(
         ui,
-        &server.name,
+        &display_name,
         &TextStyle::new(14.0).weight(Weight::Semibold),
         max_text,
     );
@@ -902,10 +1262,32 @@ pub fn server_row(ui: &mut Ui, key: (u64, u64), server: &Server, selected: bool)
     let cy = rect.center().y;
     {
         let mut p = ui.painter();
+        if let Some(code) = code.as_deref() {
+            draw_server_flag(
+                &mut p,
+                code,
+                Rect::from_center_size(vec2(rect.min.x + 53.0, cy - 8.0), vec2(22.0, 14.0)),
+            );
+        }
         p.text(vec2(tx, cy - 17.0), &name, text_color);
         p.text(vec2(tx, cy + 2.0), &info, secondary);
     }
     resp.clicked()
+}
+
+#[cfg(test)]
+mod country_flag_tests {
+    use super::{country_code_prefix, server_name_without_country};
+
+    #[test]
+    fn recognizes_ascii_and_regional_indicator_prefixes() {
+        assert_eq!(country_code_prefix("FI 🔗 Финляндия").as_deref(), Some("FI"));
+        assert_eq!(country_code_prefix("🇫🇮 🔗 Финляндия").as_deref(), Some("FI"));
+        assert_eq!(server_name_without_country("FI 🔗 Финляндия"), "🔗 Финляндия");
+        assert_eq!(server_name_without_country("🇩🇪 🔗 Германия"), "🔗 Германия");
+        assert_eq!(country_code_prefix("WIFI АВТО"), None);
+        assert_eq!(country_code_prefix("se ♾️ Швеция").as_deref(), Some("SE"));
+    }
 }
 
 /// A round accent color swatch. Returns its rectangle and whether it was
@@ -1039,7 +1421,7 @@ pub fn color_well(ui: &mut Ui, color: &mut Color, label: &str) -> bool {
         let (_, mut s, mut v) = c.to_hsv();
         let pad = ui.allocate_response(vec2(pad_w, 140.0), Sense::Drag);
         if let Some(n) = ui.access(pad.id, Role::Slider, pad.rect) {
-            n.label("Насыщенность и яркость");
+            n.label(tr("Насыщенность и яркость", "Saturation and brightness"));
         }
         if pad.hovered || pad.held {
             ui.ctx.cursor = Cursor::Pointer;
@@ -1067,7 +1449,7 @@ pub fn color_well(ui: &mut Ui, color: &mut Color, label: &str) -> bool {
 
         let bar = ui.allocate_response(vec2(pad_w, 22.0), Sense::Drag);
         if let Some(n) = ui.access(bar.id, Role::Slider, bar.rect) {
-            n.label("Оттенок");
+            n.label(tr("Оттенок", "Hue"));
         }
         if bar.hovered || bar.held {
             ui.ctx.cursor = Cursor::Pointer;
@@ -1127,3 +1509,4 @@ pub fn color_well(ui: &mut Ui, color: &mut Color, label: &str) -> bool {
     ui.ctx.set(resp.id, hs);
     before != color.to_hex()
 }
+

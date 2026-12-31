@@ -76,7 +76,7 @@ remove_patterns \
 # 2. Leftovers from the old Flutter/Karing app and Xray Go sources.
 remove_patterns \
     android ios macos tvos windows linux web \
-    lib bind assets third_party Xray-core-main \
+    lib bind third_party Xray-core-main \
     README_assets README_examples .github \
     analysis_options.yaml build.yaml devtools_options.yaml \
     pubspec.yaml pubspec.lock pkg_android.bat .metadata \

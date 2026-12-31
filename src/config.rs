@@ -4,7 +4,8 @@ use std::net::{IpAddr, ToSocketAddrs};
 
 use serde_json::{Map, Value, json};
 
-use crate::state::{ConnectionPrefs, Engine, Server, ServerKind, Transport};
+use crate::i18n::{self, tr};
+use crate::state::{ConnectionPrefs, DnsMode, Engine, Server, ServerKind, Transport};
 
 /// Name of the TUN interface created by both engines.
 pub const TUN_NAME: &str = "mecta0";
@@ -24,11 +25,17 @@ pub fn resolve_server(server: &Server) -> Result<Server, String> {
     }
     let host = server.host.trim();
     if host.is_empty() {
-        return Err("У сервера не указан адрес".into());
+        return Err(tr("У сервера не указан адрес", "Server address is not specified").into());
     }
     let addrs = (host, server.port)
         .to_socket_addrs()
-        .map_err(|err| format!("Не удалось определить адрес сервера «{}»: {err}", host))?;
+        .map_err(|err| {
+            if i18n::is_english() {
+                format!("Could not resolve server address \"{}\": {err}", host)
+            } else {
+                format!("Не удалось определить адрес сервера «{}»: {err}", host)
+            }
+        })?;
     let mut ipv4 = None;
     let mut any = None;
     for addr in addrs {
@@ -46,7 +53,13 @@ pub fn resolve_server(server: &Server) -> Result<Server, String> {
     }
     let ip = ipv4
         .or(any)
-        .ok_or_else(|| format!("Не удалось определить адрес сервера «{}»", host))?;
+        .ok_or_else(|| {
+            if i18n::is_english() {
+                format!("Could not resolve server address \"{}\"", host)
+            } else {
+                format!("Не удалось определить адрес сервера «{}»", host)
+            }
+        })?;
     let mut resolved = server.clone();
     if resolved.sni.trim().is_empty() {
         resolved.sni = host.to_string();
@@ -61,13 +74,34 @@ pub fn resolve_server(server: &Server) -> Result<Server, String> {
 /// Builds the engine configuration for `server` and `prefs`.
 pub fn generate_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String> {
     if !server.is_valid() {
-        return Err("В выбранном сервере не хватает обязательных данных".into());
+        return Err(tr(
+            "В выбранном сервере не хватает обязательных данных",
+            "The selected server is missing required data",
+        )
+        .into());
     }
     if server.reality && server.public_key.trim().is_empty() {
-        return Err("В ссылке Reality не указан публичный ключ (pbk)".into());
+        return Err(tr(
+            "В ссылке Reality не указан публичный ключ (pbk)",
+            "The Reality link does not specify a public key (pbk)",
+        )
+        .into());
     }
     if prefs.mode.has_proxy() && prefs.port == u16::MAX {
-        return Err("Порт локального прокси выходит за допустимый диапазон".into());
+        return Err(tr(
+            "Порт локального прокси выходит за допустимый диапазон",
+            "Local proxy port is out of the allowed range",
+        )
+        .into());
+    }
+    if prefs.dns == DnsMode::Custom && prefs.mode.uses_tun()
+        && prefs.dns_custom.trim().parse::<IpAddr>().is_err()
+    {
+        return Err(tr(
+            "Укажите IP-адрес DNS-сервера, например 1.1.1.1",
+            "Specify the DNS server IP address, for example 1.1.1.1",
+        )
+        .into());
     }
     match prefs.engine {
         Engine::SingBox => sing_box_config(server, prefs),
@@ -134,7 +168,11 @@ fn xray_stream_settings(server: &Server) -> Result<Value, String> {
 
     if server.reality {
         if server.public_key.trim().is_empty() {
-            return Err("В ссылке Reality не указан публичный ключ (pbk)".into());
+            return Err(tr(
+            "В ссылке Reality не указан публичный ключ (pbk)",
+            "The Reality link does not specify a public key (pbk)",
+        )
+        .into());
         }
         let fingerprint = if server.fingerprint.trim().is_empty() {
             "chrome"
@@ -185,9 +223,15 @@ fn xray_stream_settings(server: &Server) -> Result<Value, String> {
                 "stream-up" => "stream-up",
                 "stream-one" => "stream-one",
                 other => {
-                    return Err(format!(
-                        "Неподдерживаемый режим XHTTP «{other}». Допустимы auto, packet-up, stream-up и stream-one."
-                    ));
+                    return Err(if i18n::is_english() {
+                        format!(
+                            "Unsupported XHTTP mode \"{other}\". Allowed values are auto, packet-up, stream-up and stream-one."
+                        )
+                    } else {
+                        format!(
+                            "Неподдерживаемый режим XHTTP «{other}». Допустимы auto, packet-up, stream-up и stream-one."
+                        )
+                    });
                 }
             };
             let mut http = Map::new();
@@ -199,9 +243,19 @@ fn xray_stream_settings(server: &Server) -> Result<Value, String> {
             let extra = server.xhttp_extra.trim();
             if !extra.is_empty() {
                 let parsed: Value = serde_json::from_str(extra)
-                    .map_err(|err| format!("Некорректный параметр extra для XHTTP: {err}"))?;
+                    .map_err(|err| {
+                        if i18n::is_english() {
+                            format!("Invalid XHTTP extra parameter: {err}")
+                        } else {
+                            format!("Некорректный параметр extra для XHTTP: {err}")
+                        }
+                    })?;
                 if !parsed.is_object() {
-                    return Err("Параметр extra для XHTTP должен быть JSON-объектом".into());
+                    return Err(tr(
+                        "Параметр extra для XHTTP должен быть JSON-объектом",
+                        "XHTTP extra parameter must be a JSON object",
+                    )
+                    .into());
                 }
                 http.insert("extra".into(), parsed);
             }
@@ -270,8 +324,11 @@ fn xray_settings(server: &Server) -> Result<Value, String> {
             }]
         })),
         ServerKind::Hysteria2 => Err(
-            "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер."
-                .into(),
+            tr(
+                "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер.",
+                "The Xray engine does not support Hysteria2. Choose sing-box or another server.",
+            )
+            .into(),
         ),
     }
 }
@@ -279,12 +336,16 @@ fn xray_settings(server: &Server) -> Result<Value, String> {
 fn xray_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String> {
     if server.kind == ServerKind::Hysteria2 {
         return Err(
-            "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер."
-                .into(),
+            tr(
+                "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер.",
+                "The Xray engine does not support Hysteria2. Choose sing-box or another server.",
+            )
+            .into(),
         );
     }
     let mut inbounds = Vec::new();
     if prefs.mode.uses_tun() {
+        let tun_dns = prefs.dns_server();
         inbounds.push(json!({
             "tag": "tun-in",
             "protocol": "tun",
@@ -292,6 +353,7 @@ fn xray_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String
                 "name": TUN_NAME,
                 "mtu": TUN_MTU,
                 "gateway": [TUN_ADDRESS_V4, TUN_ADDRESS_V6],
+                "dns": [tun_dns],
                 "autoSystemRoutingTable": ["0.0.0.0/0", "::/0"],
                 "autoOutboundsInterface": "auto"
             }
@@ -329,19 +391,38 @@ fn xray_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String
         outbound.insert("streamSettings".into(), xray_stream_settings(server)?);
     }
 
-    Ok(json!({
+    let mut root = json!({
         "log": { "loglevel": "warning" },
         "inbounds": inbounds,
         "outbounds": [Value::Object(outbound)],
         "routing": {
             "domainStrategy": "AsIs",
             "rules": [{
-                "type": "field",
-                "network": "tcp,udp",
-                "outboundTag": "proxy"
+                "type": "field", "network": "tcp,udp", "outboundTag": "proxy"
             }]
         }
-    }))
+    });
+    if prefs.mode.uses_tun() {
+        let resolver = prefs.dns_server();
+        let host = if resolver.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("[{resolver}]")
+        } else { resolver };
+        root["dns"] = json!({
+            "tag": "dns-internal",
+            "servers": [format!("https://{host}/dns-query")]
+        });
+        root["outbounds"].as_array_mut().unwrap().push(json!({
+            "tag": "dns-out", "protocol": "dns", "settings": {}
+        }));
+        root["routing"]["rules"].as_array_mut().unwrap().insert(0, json!({
+            "type": "field", "port": "53", "network": "tcp,udp",
+            "inboundTag": ["tun-in"], "outboundTag": "dns-out"
+        }));
+        root["routing"]["rules"].as_array_mut().unwrap().insert(0, json!({
+            "type": "field", "inboundTag": ["dns-internal"], "outboundTag": "proxy"
+        }));
+    }
+    Ok(root)
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +447,11 @@ fn sing_box_transport(server: &Server) -> Result<Option<Value>, String> {
             "service_name": server.service_name.trim()
         }))),
         Transport::Xhttp => Err(
-            "Движок sing-box не поддерживает транспорт XHTTP. Выберите Xray.".into(),
+            tr(
+                "Движок sing-box не поддерживает транспорт XHTTP. Выберите Xray.",
+                "The sing-box engine does not support the XHTTP transport. Choose Xray.",
+            )
+            .into(),
         ),
         Transport::Http => {
             let mut transport = Map::new();
@@ -405,7 +490,11 @@ fn sing_box_tls(server: &Server, force_enabled: bool) -> Result<Option<Value>, S
     }
     if server.reality {
         if server.public_key.trim().is_empty() {
-            return Err("В ссылке Reality не указан публичный ключ (pbk)".into());
+            return Err(tr(
+            "В ссылке Reality не указан публичный ключ (pbk)",
+            "The Reality link does not specify a public key (pbk)",
+        )
+        .into());
         }
         let fingerprint = if server.fingerprint.trim().is_empty() {
             "chrome"
@@ -544,14 +633,16 @@ fn sing_box_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, St
     root.insert("outbounds".into(), json!([outbound]));
     if prefs.mode.uses_tun() {
         // Send DNS queries through the proxy instead of letting sing-box's
-        // auto_route rule bypass them to the local resolver.
+        // auto_route rule bypass them to the local resolver. The resolver is
+        // picked in the profile's Pro settings.
+        let dns_server = prefs.dns_server();
         root.insert(
             "dns".into(),
             json!({
                 "servers": [{
                     "type": "https",
                     "tag": "dns-proxy",
-                    "server": "1.1.1.1",
+                    "server": dns_server,
                     "detour": "proxy"
                 }]
             }),
@@ -593,20 +684,41 @@ pub fn check_proxy_ports(prefs: &ConnectionPrefs) -> Result<(), u16> {
 pub fn proxy_hint(prefs: &ConnectionPrefs) -> String {
     match (prefs.mode.has_proxy(), prefs.engine) {
         (true, Engine::SingBox) => {
-            format!("Локальный прокси: 127.0.0.1:{} (SOCKS и HTTP)", prefs.port)
+            if i18n::is_english() {
+                format!("Local proxy: 127.0.0.1:{} (SOCKS and HTTP)", prefs.port)
+            } else {
+                format!("Локальный прокси: 127.0.0.1:{} (SOCKS и HTTP)", prefs.port)
+            }
         }
-        (true, Engine::Xray) => format!(
-            "Локальный прокси: 127.0.0.1:{} (SOCKS) и 127.0.0.1:{} (HTTP)",
-            prefs.port,
-            prefs.port + 1
-        ),
-        (false, _) => format!("TUN-интерфейс {TUN_NAME}, локальный прокси не открывается"),
+        (true, Engine::Xray) => {
+            if i18n::is_english() {
+                format!(
+                    "Local proxy: 127.0.0.1:{} (SOCKS) and 127.0.0.1:{} (HTTP)",
+                    prefs.port,
+                    prefs.port + 1
+                )
+            } else {
+                format!(
+                    "Локальный прокси: 127.0.0.1:{} (SOCKS) и 127.0.0.1:{} (HTTP)",
+                    prefs.port,
+                    prefs.port + 1
+                )
+            }
+        }
+        (false, _) => {
+            if i18n::is_english() {
+                format!("TUN interface {TUN_NAME}, local proxy is not opened")
+            } else {
+                format!("TUN-интерфейс {TUN_NAME}, локальный прокси не открывается")
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::config_dir;
     use crate::state::{ConnectionMode, ConnectionPrefs, Engine, ServerKind, Transport};
     use std::fs;
     use std::path::PathBuf;
@@ -746,6 +858,14 @@ mod tests {
         {
             return Some(PathBuf::from(path));
         }
+        let local = config_dir().join("bin").join(if cfg!(windows) {
+            format!("{}.exe", engine.binary_name())
+        } else {
+            engine.binary_name().to_string()
+        });
+        if local.is_file() {
+            return Some(local);
+        }
         let fallback = match engine {
             Engine::Xray => "/opt/happ/bin/core/xray",
             Engine::SingBox => "/opt/happ/bin/tun/sing-box",
@@ -792,6 +912,7 @@ mod tests {
                     engine: Engine::Xray,
                     mode,
                     port: 17890,
+                    ..ConnectionPrefs::default()
                 };
                 let config = generate_config(&server, &prefs).unwrap();
                 validate(Engine::Xray, &config).unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
@@ -807,6 +928,7 @@ mod tests {
                     engine: Engine::SingBox,
                     mode,
                     port: 17890,
+                    ..ConnectionPrefs::default()
                 };
                 let config = generate_config(&server, &prefs).unwrap();
                 validate(Engine::SingBox, &config).unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
@@ -832,6 +954,7 @@ mod tests {
                 engine: Engine::Xray,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
+..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -850,6 +973,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
+..ConnectionPrefs::default()
             },
         );
         assert!(sing_box.is_err());
@@ -865,6 +989,7 @@ mod tests {
                 engine: Engine::Xray,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
+..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -876,6 +1001,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
+..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -890,6 +1016,7 @@ mod tests {
                 engine: Engine::Xray,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
+..ConnectionPrefs::default()
             },
         )
         .unwrap_err();
@@ -905,6 +1032,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Tun,
                 port: 17890,
+..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -919,6 +1047,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
+..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -932,7 +1061,8 @@ mod tests {
             engine: Engine::Xray,
             mode: ConnectionMode::Proxy,
             port: 17890,
-        };
+                ..ConnectionPrefs::default()
+            };
         assert!(generate_config(&hy2, &prefs).is_err());
     }
 
@@ -943,17 +1073,20 @@ mod tests {
             engine: Engine::Xray,
             mode: ConnectionMode::Proxy,
             port: 17890,
-        };
+                ..ConnectionPrefs::default()
+            };
         let tun = ConnectionPrefs {
             engine: Engine::Xray,
             mode: ConnectionMode::Tun,
             port: 17890,
-        };
+                ..ConnectionPrefs::default()
+            };
         let mixed = ConnectionPrefs {
             engine: Engine::Xray,
             mode: ConnectionMode::Mixed,
             port: 17890,
-        };
+                ..ConnectionPrefs::default()
+            };
         let x_proxy = generate_config(&server, &proxy).unwrap();
         let x_tun = generate_config(&server, &tun).unwrap();
         let x_mixed = generate_config(&server, &mixed).unwrap();
@@ -1023,7 +1156,8 @@ mod tests {
             engine: Engine::SingBox,
             mode: ConnectionMode::Proxy,
             port: 17890,
-        };
+                ..ConnectionPrefs::default()
+            };
         assert!(generate_config(&server, &prefs).is_err());
     }
 
@@ -1043,3 +1177,19 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    #[test]
+    fn xray_tun_routes_dns_to_proxy() {
+        let server = Server { kind: ServerKind::Vless, host: "192.0.2.1".into(),
+            port: 443, uuid: "test-id".into(), ..Default::default() };
+        let prefs = ConnectionPrefs { engine: Engine::Xray,
+            mode: crate::state::ConnectionMode::Tun, dns: DnsMode::Quad9, ..Default::default() };
+        let config = generate_config(&server, &prefs).unwrap();
+        assert_eq!(config["dns"]["servers"][0], "https://9.9.9.9/dns-query");
+        assert_eq!(config["routing"]["rules"][0]["outboundTag"], "proxy");
+        assert_eq!(config["routing"]["rules"][1]["outboundTag"], "dns-out");
+    }
+}

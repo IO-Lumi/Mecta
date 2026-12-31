@@ -16,8 +16,8 @@ use rust_glass::prelude::*;
 use crate::Mecta;
 use crate::runtime;
 use crate::state::{
-    BackgroundMode, ConnectionMode, ConnectionPrefs, Engine, Persisted, Server, ServerKind,
-    Subscription, TileSize, Transport, UiPrefs,
+    BackgroundMode, ConnectionMode, ConnectionPrefs, Engine, Experience, Persisted, Server,
+    ServerKind, Subscription, TileSize, Transport, UiPrefs,
 };
 
 const W: u32 = 1080;
@@ -112,6 +112,7 @@ fn sample() -> Persisted {
         next_id: 4,
         prefs: UiPrefs::default(),
         connection: ConnectionPrefs::default(),
+        ..Persisted::default()
     }
 }
 
@@ -256,6 +257,8 @@ fn tour() {
     shot("02-settings.png", &h);
 
     // Pick a ready-made gradient.
+    click_label(&mut h, &mut app, "Фон", Some(Role::Tab));
+    park(&mut h, &mut app);
     click_label(&mut h, &mut app, "Закат", Some(Role::RadioButton));
     park(&mut h, &mut app);
     shot("03-settings-gradient.png", &h);
@@ -281,7 +284,8 @@ fn tour() {
     click_label(&mut h, &mut app, "Фото", Some(Role::Tab));
     park(&mut h, &mut app);
     shot("09-settings-photo-empty.png", &h);
-    let photo = photo_fixture();
+    let photo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/zashboard/assets/earth-day-O5DYyPrv.webp");
     app.file_dropped(&mut h.ctx, &photo);
     park(&mut h, &mut app);
     shot("10-settings-photo.png", &h);
@@ -290,7 +294,9 @@ fn tour() {
 
     // Light appearance with the same photo and a calm motion setting.
     open_settings(&mut h, &mut app);
-    click_label(&mut h, &mut app, "Тёмное оформление", Some(Role::Switch));
+    click_label(&mut h, &mut app, "Оформление", Some(Role::Tab));
+    park(&mut h, &mut app);
+    click_label(&mut h, &mut app, "Светлая", Some(Role::RadioButton));
     park(&mut h, &mut app);
     open_home(&mut h, &mut app);
     shot("12-home-photo-light.png", &h);
@@ -418,9 +424,8 @@ fn about_shows_logo_and_shakes_name() {
     assert!(app.brand.logo.is_some(), "logo.png must be uploaded");
     assert!(app.brand.svg.is_some(), "about.svg banner must be rendered");
     open_settings(&mut h, &mut app);
-    h.step(&mut app, 1.0 / 60.0, &[Event::PointerMoved(vec2(540.0, 400.0))]);
-    h.step(&mut app, 1.0 / 60.0, &[Event::Scroll(vec2(0.0, -900.0))]);
-    h.settle(&mut app, 2.0);
+    click_label(&mut h, &mut app, "О приложении", Some(Role::Tab));
+    park(&mut h, &mut app);
 
     // Clicking the app name starts the shake; catch it mid-flight.
     let name = center(&h, "Mecta", Some(Role::Button));
@@ -444,6 +449,8 @@ fn about_shows_logo_and_shakes_name() {
 fn background_modes_persist() {
     let (mut app, mut h, dir) = start(&sample());
     open_settings(&mut h, &mut app);
+    click_label(&mut h, &mut app, "Фон", Some(Role::Tab));
+    park(&mut h, &mut app);
 
     // Solid mode and a ready-made solid color.
     click_label(&mut h, &mut app, "Однотонный", Some(Role::Tab));
@@ -527,6 +534,8 @@ fn photo_background_drop_reload_and_remove() {
 
     // Settings shows the current file and removes it with "Убрать".
     open_settings(&mut h, &mut app);
+    click_label(&mut h, &mut app, "Фон", Some(Role::Tab));
+    park(&mut h, &mut app);
     click_label(&mut h, &mut app, "Фото", Some(Role::Tab));
     park(&mut h, &mut app);
     assert!(has_label(&h, "Выбрать фото…", Some(Role::Button)));
@@ -567,10 +576,9 @@ fn reset_clears_background_preferences() {
     let (mut app, mut h, dir) = start(&state);
     open_settings(&mut h, &mut app);
 
-    // Scroll to the reset card and confirm.
-    h.step(&mut app, 1.0 / 60.0, &[Event::PointerMoved(vec2(540.0, 400.0))]);
-    h.step(&mut app, 1.0 / 60.0, &[Event::Scroll(vec2(0.0, -900.0))]);
-    h.settle(&mut app, 2.0);
+    // Open the reset category and confirm.
+    click_label(&mut h, &mut app, "Сброс", Some(Role::Tab));
+    park(&mut h, &mut app);
     shot("03-settings-bottom.png", &h);
     click_label(&mut h, &mut app, "Сбросить всё", Some(Role::Button));
     h.settle(&mut app, 1.0);
@@ -674,7 +682,8 @@ fn subscriptions_download_from_file_and_show_errors() {
         engine: Engine::SingBox,
         mode: ConnectionMode::Proxy,
         port: 17999,
-    };
+                ..ConnectionPrefs::default()
+            };
     let (mut app, mut h, dir) = start(&state);
 
     // The empty subscription is downloaded once on startup.
@@ -802,7 +811,8 @@ fn proxy_connection_starts_switches_engine_and_stops() {
         engine: Engine::SingBox,
         mode: ConnectionMode::Proxy,
         port,
-    };
+                ..ConnectionPrefs::default()
+            };
     let (mut app, mut h, dir) = start(&state);
 
     // Turning the switch on starts the engine and opens the mixed port.
@@ -832,4 +842,101 @@ fn proxy_connection_starts_switches_engine_and_stops() {
     assert!(!port_open(port));
     assert!(!port_open(port + 1));
     assert_eq!(saved(&dir).enabled, false);
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn onboarding_and_profiles() {
+    let state = Persisted {
+        onboarded: false,
+        experience: Experience::Simple,
+        ..Persisted::default()
+    };
+    let (mut app, mut h, dir) = start(&state);
+    assert!(!app.state.onboarded);
+    shot("27-onboarding-hello.png", &h);
+
+    // Enter moves from the multilingual greeting to the mode choice.
+    h.step(&mut app, 1.0 / 60.0, &[Event::Key(Key::Enter)]);
+    h.settle(&mut app, 1.0);
+    shot("28-onboarding-mode.png", &h);
+
+    // Pro is chosen and kept, the first profile is created.
+    click_label(&mut h, &mut app, "Для профи", Some(Role::RadioButton));
+    park(&mut h, &mut app);
+    click_label(&mut h, &mut app, "Начать", Some(Role::Button));
+    park(&mut h, &mut app);
+    assert!(app.state.onboarded);
+    assert_eq!(app.state.experience, Experience::Pro);
+    assert_eq!(app.state.profiles.len(), 1);
+    assert_eq!(saved(&dir).profiles.len(), 1);
+    shot("29-home-pro.png", &h);
+
+    // A second person is added through the profile switcher sheet.
+    click_label(&mut h, &mut app, "Профиль: Мой профиль", Some(Role::Button));
+    park(&mut h, &mut app);
+    shot("30-profile-sheet.png", &h);
+    click_label(&mut h, &mut app, "Создать", Some(Role::Button));
+    park(&mut h, &mut app);
+    assert_eq!(app.state.profiles.len(), 2);
+    assert_eq!(saved(&dir).profiles.len(), 2);
+    assert!(!app.profile_sheet_open);
+    assert_eq!(app.state.active_profile, app.state.profiles[1].id);
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn onboarding_compact_and_cjk_greeting() {
+    let state = Persisted {
+        onboarded: false,
+        experience: Experience::Simple,
+        ..Persisted::default()
+    };
+    let _dir = use_config(&state);
+    let mut app = Mecta::new();
+    let mut h = Headless::new(640, 520, 1.0).expect("GPU for headless rendering");
+    h.ctx.set_accessibility(true);
+    app.setup(&mut h.ctx);
+
+    // Jump to the Japanese greeting, fully written, in the compact window.
+    app.onboarding_hello_at = -(9.0 * 2.4 + 1.3);
+    h.step(&mut app, 1.0 / 60.0, &[]);
+    shot("33-onboarding-compact-cjk.png", &h);
+
+    // Enter opens the compact mode card; catch the hand-off halfway.
+    h.step(&mut app, 1.0 / 60.0, &[Event::Key(Key::Enter)]);
+    h.step(&mut app, 0.26, &[]);
+    shot("34-onboarding-transition.png", &h);
+    h.settle(&mut app, 1.0);
+    shot("35-onboarding-compact-mode.png", &h);
+    assert!(has_label(&h, "Простой", Some(Role::RadioButton)));
+    assert!(has_label(&h, "Для профи", Some(Role::RadioButton)));
+    assert!(has_label(&h, "Начать", Some(Role::Button)));
+    assert!(has_label(&h, "Назад", Some(Role::Button)));
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn simple_quick_add_shows_pay_flash() {
+    let state = Persisted {
+        onboarded: true,
+        experience: Experience::Simple,
+        ..Persisted::default()
+    };
+    let (mut app, mut h, dir) = start(&state);
+    shot("31-simple-empty.png", &h);
+
+    app.quick_link = "https://example.invalid/sub".into();
+    // Click without settling so the success badge is caught mid-flight.
+    let pos = center(&h, "Подключить", Some(Role::Button));
+    h.step(&mut app, 1.0 / 60.0, &[Event::PointerMoved(pos)]);
+    h.step(&mut app, 1.0 / 60.0, &[Event::PointerDown]);
+    h.step(&mut app, 1.0 / 60.0, &[Event::PointerUp]);
+    assert_eq!(app.state.subscriptions.len(), 1);
+    assert_eq!(saved(&dir).subscriptions.len(), 1);
+    assert!(app.pay_flash.is_some());
+    for _ in 0..12 {
+        h.step(&mut app, 1.0 / 60.0, &[]);
+    }
+    shot("32-pay-flash.png", &h);
 }

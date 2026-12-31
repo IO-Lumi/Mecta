@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::ACCENTS;
+use crate::i18n::{self, Language, tr};
 
 /// Application name shown in the title bar and settings.
 pub const APP_NAME: &str = "Mecta";
@@ -15,8 +16,6 @@ pub const APP_NAME: &str = "Mecta";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How many colors the user's own palette can hold.
 pub const MAX_PALETTE: usize = 8;
-/// Color the "new palette color" well starts with.
-pub const DEFAULT_PALETTE_DRAFT: u32 = 0xAF52DE;
 /// Default local proxy port.
 pub const DEFAULT_PORT: u16 = 7890;
 
@@ -178,16 +177,35 @@ impl Server {
         (self.kind, self.host.to_ascii_lowercase(), self.port, self.name.clone())
     }
 
+    /// Template entries used by providers when a plan has no real servers
+    /// yet: `0.0.0.0:1` and/or an all-zero UUID.
+    pub fn is_placeholder(&self) -> bool {
+        let host = self
+            .host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        let bad_host = matches!(
+            host.as_str(),
+            "0.0.0.0" | "::" | "0:0:0:0:0:0:0:0" | "0000:0000:0000:0000:0000:0000:0000:0000"
+        );
+        let bad_uuid = matches!(self.kind, ServerKind::Vless | ServerKind::Vmess)
+            && !self.uuid.trim().is_empty()
+            && self.uuid.chars().all(|c| c == '0' || c == '-');
+        bad_host || bad_uuid
+    }
+
     /// Checks that the fields required to connect are present.
     pub fn is_valid(&self) -> bool {
-        if self.host.trim().is_empty() || self.port == 0 {
+        if self.host.trim().is_empty() || self.port == 0 || self.is_placeholder() {
             return false;
         }
         match self.kind {
             ServerKind::Vless | ServerKind::Vmess => !self.uuid.trim().is_empty(),
             ServerKind::Trojan => !self.password.is_empty(),
             ServerKind::Shadowsocks => !self.method.trim().is_empty() && !self.password.is_empty(),
-            ServerKind::Hysteria2 => true,
+            ServerKind::Hysteria2 => !self.password.trim().is_empty(),
         }
     }
 }
@@ -259,8 +277,6 @@ impl ConnectionMode {
         ConnectionMode::Tun,
         ConnectionMode::Proxy,
     ];
-    /// Labels for [`ConnectionMode::ALL`].
-    pub const LABELS: [&'static str; 3] = ["Смешанный", "Только TUN", "Только прокси"];
 
     /// Index of this mode in [`ConnectionMode::ALL`].
     pub fn index(self) -> usize {
@@ -276,12 +292,21 @@ impl ConnectionMode {
         Self::ALL.get(index).copied().unwrap_or_default()
     }
 
+    /// Labels for [`ConnectionMode::ALL`] in the active language.
+    pub fn localized_labels() -> [&'static str; 3] {
+        [
+            tr("Смешанный", "Mixed"),
+            tr("Только TUN", "TUN only"),
+            tr("Только прокси", "Proxy only"),
+        ]
+    }
+
     /// Short name shown in the interface and status line.
     pub fn label(self) -> &'static str {
         match self {
-            ConnectionMode::Mixed => "Смешанный",
-            ConnectionMode::Tun => "Только TUN",
-            ConnectionMode::Proxy => "Только прокси",
+            ConnectionMode::Mixed => tr("Смешанный", "Mixed"),
+            ConnectionMode::Tun => tr("Только TUN", "TUN only"),
+            ConnectionMode::Proxy => tr("Только прокси", "Proxy only"),
         }
     }
 
@@ -296,6 +321,114 @@ impl ConnectionMode {
     }
 }
 
+/// How much of the app the user wants to see. Chosen during onboarding and
+/// changeable later in Settings. The choice is global, while every profile
+/// keeps its own subscriptions, connection and DNS preferences.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Experience {
+    /// Just paste a link and connect.
+    #[default]
+    Simple,
+    /// Full control over engine, mode, port and DNS.
+    Pro,
+}
+
+impl Experience {
+    /// Modes in the order they are offered during onboarding.
+    pub const ALL: [Experience; 2] = [Experience::Simple, Experience::Pro];
+
+    /// Labels for [`Experience::ALL`] in the active language.
+    pub fn localized_labels() -> [&'static str; 2] {
+        [tr("Простой", "Simple"), tr("Для профи", "Pro")]
+    }
+    /// One-line descriptions in the active language.
+    pub fn localized_details() -> [&'static str; 2] {
+        [
+            tr("Вставили ссылку — подключились. Только главное.", "Paste a link and connect. Just the essentials."),
+            tr("DNS, движок, режим, порт и тонкая настройка.", "DNS, engine, mode, port and fine tuning."),
+        ]
+    }
+
+    /// Index of this mode in [`Experience::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            Experience::Simple => 0,
+            Experience::Pro => 1,
+        }
+    }
+
+    /// Whether the advanced connection controls are shown.
+    pub fn is_pro(self) -> bool {
+        self == Experience::Pro
+    }
+}
+
+/// Where DNS queries go while the tunnel is up.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsMode {
+    /// Resolve through the proxy with Cloudflare DNS.
+    #[default]
+    Proxy,
+    /// Cloudflare `1.1.1.1` through the proxy.
+    Cloudflare,
+    /// Google `8.8.8.8` through the proxy.
+    Google,
+    /// Quad9 `9.9.9.9` through the proxy.
+    Quad9,
+    /// A server typed by the user.
+    Custom,
+}
+
+impl DnsMode {
+    /// DNS choices in the order they appear in the segmented control.
+    pub const ALL: [DnsMode; 5] = [
+        DnsMode::Proxy,
+        DnsMode::Cloudflare,
+        DnsMode::Google,
+        DnsMode::Quad9,
+        DnsMode::Custom,
+    ];
+
+    /// Labels for [`DnsMode::ALL`] in the active language.
+    pub fn localized_labels() -> [&'static str; 5] {
+        [
+            tr("Прокси", "Proxy"),
+            "Cloudflare",
+            "Google",
+            "Quad9",
+            tr("Свой", "Custom"),
+        ]
+    }
+
+    /// Index of this mode in [`DnsMode::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            DnsMode::Proxy => 0,
+            DnsMode::Cloudflare => 1,
+            DnsMode::Google => 2,
+            DnsMode::Quad9 => 3,
+            DnsMode::Custom => 4,
+        }
+    }
+
+    /// Mode at `index`, falling back to the proxied default.
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+
+    /// Built-in DNS server address, if this mode has one.
+    pub fn address(self) -> Option<&'static str> {
+        match self {
+            DnsMode::Proxy | DnsMode::Cloudflare => Some("1.1.1.1"),
+            DnsMode::Google => Some("8.8.8.8"),
+            DnsMode::Quad9 => Some("9.9.9.9"),
+            DnsMode::Custom => None,
+        }
+    }
+}
+
 /// Connection preferences stored in `config.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -306,14 +439,35 @@ pub struct ConnectionPrefs {
     pub mode: ConnectionMode,
     /// Local proxy port; Xray puts HTTP on `port + 1`.
     pub port: u16,
+    /// DNS resolver used while the tunnel is up.
+    pub dns: DnsMode,
+    /// Host name or address for [`DnsMode::Custom`].
+    pub dns_custom: String,
 }
 
 impl Default for ConnectionPrefs {
     fn default() -> Self {
         Self {
             engine: Engine::SingBox,
-            mode: ConnectionMode::Mixed,
+            mode: ConnectionMode::Proxy,
             port: DEFAULT_PORT,
+            dns: DnsMode::Proxy,
+            dns_custom: String::new(),
+        }
+    }
+}
+
+impl ConnectionPrefs {
+    /// DNS server address that will be written into the engine config.
+    pub fn dns_server(&self) -> String {
+        if let Some(address) = self.dns.address() {
+            return address.to_string();
+        }
+        let custom = self.dns_custom.trim();
+        if custom.is_empty() {
+            "1.1.1.1".to_string()
+        } else {
+            custom.to_string()
         }
     }
 }
@@ -336,8 +490,11 @@ impl TileSize {
     pub const ALL: [TileSize; 3] = [TileSize::Small, TileSize::Wide, TileSize::Large];
     /// Compact labels for the size control.
     pub const LABELS: [&'static str; 3] = ["1×1", "2×1", "2×2"];
-    /// Spoken names of the sizes.
-    pub const NAMES: [&'static str; 3] = ["Обычный блок", "Широкий блок", "Большой блок"];
+
+    /// Spoken names of the sizes in the active language.
+    pub fn localized_names() -> [&'static str; 3] {
+        [tr("Обычный блок", "Standard block"), tr("Широкий блок", "Wide block"), tr("Большой блок", "Large block")]
+    }
 
     /// Index of this size in [`TileSize::ALL`].
     pub fn index(self) -> usize {
@@ -405,9 +562,9 @@ impl Subscription {
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundMode {
     /// A smooth two-color gradient.
-    #[default]
     Gradient,
     /// One solid color.
+    #[default]
     Solid,
     /// A user-picked photo.
     Photo,
@@ -416,8 +573,11 @@ pub enum BackgroundMode {
 impl BackgroundMode {
     /// Modes in the order they appear in the segmented control.
     pub const ALL: [BackgroundMode; 3] = [BackgroundMode::Gradient, BackgroundMode::Solid, BackgroundMode::Photo];
-    /// Labels for [`BackgroundMode::ALL`].
-    pub const LABELS: [&'static str; 3] = ["Градиент", "Однотонный", "Фото"];
+
+    /// Labels for [`BackgroundMode::ALL`] in the active language.
+    pub fn localized_labels() -> [&'static str; 3] {
+        [tr("Градиент", "Gradient"), tr("Однотонный", "Solid"), tr("Фото", "Photo")]
+    }
 
     /// Index of this mode in [`BackgroundMode::ALL`].
     pub fn index(self) -> usize {
@@ -428,7 +588,41 @@ impl BackgroundMode {
         }
     }
 
-    /// Mode at `index`, falling back to the default gradient.
+    /// Mode at `index`, falling back to the default solid color.
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+}
+
+/// Where the main navigation lives: a vertical sidebar or a bottom dock.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NavLayout {
+    /// Floating vertical tabs on the left.
+    #[default]
+    Sidebar,
+    /// Compact dock along the bottom edge.
+    Dock,
+}
+
+impl NavLayout {
+    /// Layouts in the order offered in Settings.
+    pub const ALL: [NavLayout; 2] = [NavLayout::Dock, NavLayout::Sidebar];
+
+    /// Labels for [`NavLayout::ALL`] in the active language.
+    pub fn localized_labels() -> [&'static str; 2] {
+        [tr("Док", "Dock"), tr("Вертикально", "Vertical")]
+    }
+
+    /// Index of this layout in [`NavLayout::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            NavLayout::Dock => 0,
+            NavLayout::Sidebar => 1,
+        }
+    }
+
+    /// Layout at `index`, falling back to the vertical sidebar.
     pub fn from_index(index: usize) -> Self {
         Self::ALL.get(index).copied().unwrap_or_default()
     }
@@ -458,12 +652,32 @@ pub struct UiPrefs {
     pub gradient_to: u32,
     /// Color of the solid background, `0xRRGGBB`.
     pub solid_color: u32,
+    /// Black in the dark theme and white in the light one, ignoring `solid_color`.
+    pub solid_auto: bool,
+    /// Zero for configs saved before the black / white default.
+    #[serde(default)]
+    pub bg_rev: u8,
     /// Path to the background photo, empty when none was chosen.
     pub background_photo: String,
     /// Colors the user added to their own palette, `0xRRGGBB`.
     pub palette: Vec<u32>,
     /// Palette color used as the accent, overrides `accent` while set.
     pub accent_custom: Option<u32>,
+    /// Interface language.
+    pub language: Language,
+    /// Navigation placement: vertical tabs or a bottom dock.
+    pub nav_layout: NavLayout,
+}
+
+impl UiPrefs {
+    /// Color actually painted by the solid background.
+    pub fn solid(&self) -> u32 {
+        match (self.solid_auto, self.dark) {
+            (true, true) => 0x000000,
+            (true, false) => 0xFFFFFF,
+            (false, _) => self.solid_color,
+        }
+    }
 }
 
 impl Default for UiPrefs {
@@ -475,13 +689,53 @@ impl Default for UiPrefs {
             reduce_transparency: false,
             reduce_motion: false,
             increase_contrast: false,
-            background: BackgroundMode::Gradient,
+            background: BackgroundMode::Solid,
             gradient_from: 0x0A1233,
             gradient_to: 0x5B21B6,
             solid_color: 0x0B1020,
+            solid_auto: true,
+            bg_rev: 1,
             background_photo: String::new(),
             palette: Vec::new(),
             accent_custom: None,
+            language: Language::Russian,
+            nav_layout: NavLayout::Sidebar,
+        }
+    }
+}
+
+/// One person's workspace: own subscriptions, active VPN, connection and DNS
+/// preferences. The active profile is mirrored in the top-level [`Persisted`]
+/// fields so the rest of the app keeps working with one flat state.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Profile {
+    /// Stable profile identifier, never reused.
+    pub id: u64,
+    /// Display name.
+    pub name: String,
+    /// Subscriptions that belong to this profile.
+    pub subscriptions: Vec<Subscription>,
+    /// Currently selected subscription.
+    pub active: Option<u64>,
+    /// Whether the connection was switched on in this profile.
+    pub enabled: bool,
+    /// Next free subscription id.
+    pub next_id: u64,
+    /// Proxy core, mode, port and DNS preferences.
+    pub connection: ConnectionPrefs,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            id: 1,
+            name: "Мой профиль".into(),
+            subscriptions: Vec::new(),
+            active: None,
+            enabled: false,
+            next_id: 1,
+            connection: ConnectionPrefs::default(),
         }
     }
 }
@@ -490,7 +744,15 @@ impl Default for UiPrefs {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Persisted {
-    /// Subscription profiles.
+    /// Every profile on this computer. The active one is mirrored below.
+    pub profiles: Vec<Profile>,
+    /// Id of the profile mirrored in the top-level fields.
+    pub active_profile: u64,
+    /// Simple or Pro mode chosen during onboarding.
+    pub experience: Experience,
+    /// Whether the first-launch tour has been completed.
+    pub onboarded: bool,
+    /// Subscription profiles of the active profile.
     pub subscriptions: Vec<Subscription>,
     /// Currently selected subscription.
     pub active: Option<u64>,
@@ -506,7 +768,13 @@ pub struct Persisted {
 
 impl Default for Persisted {
     fn default() -> Self {
+        // Existing configs and tests written before profiles existed keep
+        // working without onboarding and with the full Pro surface.
         Self {
+            profiles: Vec::new(),
+            active_profile: 0,
+            experience: Experience::Pro,
+            onboarded: true,
             subscriptions: Vec::new(),
             active: None,
             enabled: false,
@@ -518,78 +786,142 @@ impl Default for Persisted {
 }
 
 impl Persisted {
-    /// Loads the state from the config file, falling back to defaults.
+    /// State for a computer where Mecta has never been opened.
+    fn fresh() -> Self {
+        Self {
+            experience: Experience::Simple,
+            onboarded: false,
+            ..Self::default()
+        }
+    }
+
+    /// Loads the state from the config file, falling back to the first-launch
+    /// state when there is no readable configuration yet.
     pub fn load() -> Self {
         let path = config_path();
         let Ok(bytes) = fs::read(&path) else {
-            return Self::default();
+            return Self::fresh();
         };
         match parse_config(&bytes) {
             Ok(state) => state,
             Err(err) => {
                 eprintln!("mecta: ignoring broken config {}: {err}", path.display());
-                Self::default()
+                Self::fresh()
             }
         }
     }
 
+    /// Copies the flat top-level fields into the active profile entry.
+    pub fn sync_active_profile(&mut self) {
+        if let Some(profile) = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == self.active_profile)
+        {
+            profile.subscriptions = self.subscriptions.clone();
+            profile.active = self.active;
+            profile.enabled = self.enabled;
+            profile.next_id = self.next_id;
+            profile.connection = self.connection.clone();
+        }
+    }
+
+    /// Replaces the flat top-level fields with the contents of `profile`.
+    pub fn adopt_profile(&mut self, profile: &Profile) {
+        self.active_profile = profile.id;
+        self.subscriptions = profile.subscriptions.clone();
+        self.active = profile.active;
+        self.enabled = profile.enabled;
+        self.next_id = profile.next_id;
+        self.connection = profile.connection.clone();
+    }
+
+    /// The profile mirrored in the top-level fields.
+    pub fn active_profile(&self) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.id == self.active_profile)
+    }
+
+    /// Next free profile id, at least `max + 1`.
+    pub fn next_profile_id(&self) -> u64 {
+        self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1
+    }
+
     /// Fixes fields that could be out of range or point at missing profiles.
     pub fn normalize(&mut self) {
-        // Deduplicate server ids inside each subscription and make sure the
-        // selected server exists.
-        for sub in &mut self.subscriptions {
-            let mut seen = HashSet::new();
-            let mut next_server = 1u64;
-            for server in &mut sub.servers {
-                if server.id == 0 || !seen.insert(server.id) {
-                    while seen.contains(&next_server) {
-                        next_server += 1;
-                    }
-                    server.id = next_server;
-                    seen.insert(server.id);
+        // A state written before profiles existed becomes one profile that
+        // keeps everything it had at the top level.
+        if self.profiles.is_empty() {
+            let id = if self.active_profile == 0 {
+                1
+            } else {
+                self.active_profile
+            };
+            self.profiles.push(Profile {
+                id,
+                name: "Мой профиль".into(),
+                subscriptions: self.subscriptions.clone(),
+                active: self.active,
+                enabled: self.enabled,
+                next_id: self.next_id,
+                connection: self.connection.clone(),
+            });
+            self.active_profile = id;
+        }
+
+        // Profile ids are unique and non-zero.
+        let mut seen = HashSet::new();
+        let mut next_pid = 1u64;
+        for profile in &mut self.profiles {
+            if profile.id == 0 || !seen.insert(profile.id) {
+                while seen.contains(&next_pid) {
+                    next_pid += 1;
                 }
+                profile.id = next_pid;
+                seen.insert(profile.id);
             }
-            let valid = sub
-                .selected_server
-                .is_some_and(|id| sub.servers.iter().any(|s| s.id == id));
-            if !valid {
-                sub.selected_server = sub.servers.first().map(|s| s.id);
-            }
-            sub.url = sub.url.trim().to_string();
-        }
-        if self.subscriptions.is_empty() {
-            self.active = None;
-            self.enabled = false;
-        } else {
-            let max_id = self.subscriptions.iter().map(|s| s.id).max().unwrap_or(0);
-            if self.next_id <= max_id {
-                self.next_id = max_id + 1;
-            }
-            if self.next_id == 0 {
-                self.next_id = 1;
-            }
-            let active_ok = self
-                .active
-                .is_some_and(|id| self.subscriptions.iter().any(|s| s.id == id));
-            if !active_ok {
-                self.active = Some(self.subscriptions[0].id);
+            if profile.name.trim().is_empty() {
+                profile.name = if i18n::is_english() { format!("Profile {}", profile.id) } else { format!("Профиль {}", profile.id) };
+            } else {
+                profile.name = profile.name.trim().to_string();
             }
         }
-        if self.next_id == 0 {
-            self.next_id = 1;
+
+        // An unknown active profile falls back to the first one; in that case
+        // its stored data becomes the top-level workspace.
+        if !seen.contains(&self.active_profile) {
+            let first = self.profiles[0].clone();
+            self.adopt_profile(&first);
         }
-        // Without a server on the active profile there is nothing to connect.
-        let can_connect = self
-            .active_subscription()
-            .and_then(|s| s.selected_server())
-            .is_some();
-        if !can_connect {
-            self.enabled = false;
+
+        normalize_connection(&mut self.connection);
+        normalize_workspace(
+            &mut self.subscriptions,
+            &mut self.active,
+            &mut self.enabled,
+            &mut self.next_id,
+        );
+        self.normalize_prefs();
+
+        // The top-level fields are canonical for the active profile.
+        self.sync_active_profile();
+
+        // Every other profile gets repaired from its own stored fields.
+        for profile in &mut self.profiles {
+            normalize_connection(&mut profile.connection);
+            normalize_workspace(
+                &mut profile.subscriptions,
+                &mut profile.active,
+                &mut profile.enabled,
+                &mut profile.next_id,
+            );
         }
-        let port = self.connection.port;
-        if !(1024..=65534).contains(&port) {
-            self.connection.port = DEFAULT_PORT;
-        }
+        // The workspace the user is looking at already has `enabled`
+        // validated against its active server.
+        self.sync_active_profile();
+    }
+
+    /// Clamps visual preferences into their valid ranges.
+    fn normalize_prefs(&mut self) {
         if !self.prefs.glass_tint.is_finite() {
             self.prefs.glass_tint = UiPrefs::default().glass_tint;
         }
@@ -598,6 +930,16 @@ impl Persisted {
         self.prefs.gradient_from &= 0x00FF_FFFF;
         self.prefs.gradient_to &= 0x00FF_FFFF;
         self.prefs.solid_color &= 0x00FF_FFFF;
+        if self.prefs.bg_rev == 0 {
+            // Move people off the old violet default, keep what they chose.
+            let old_default = self.prefs.background == BackgroundMode::Gradient
+                && (self.prefs.gradient_from, self.prefs.gradient_to) == (0x0A1233, 0x5B21B6);
+            if old_default {
+                self.prefs.background = BackgroundMode::Solid;
+            }
+            self.prefs.solid_auto = self.prefs.solid_color == 0x0B1020;
+            self.prefs.bg_rev = 1;
+        }
         self.prefs.background_photo = self.prefs.background_photo.trim().to_string();
         // Mask palette colors, drop duplicates and keep the order the user
         // added them in, up to the palette capacity.
@@ -628,9 +970,91 @@ impl Persisted {
         self.subscriptions.iter().find(|s| s.id == id)
     }
 
-    /// Saves the state to `config.json` atomically.
+    /// Saves the state to `config.json` atomically, with the active profile
+    /// entry kept in sync with the top-level workspace.
     pub fn save(&self) {
-        save_config(&self);
+        let mut copy = self.clone();
+        copy.normalize();
+        save_config(&copy);
+    }
+}
+
+/// Validates proxy port and DNS preferences.
+fn normalize_connection(connection: &mut ConnectionPrefs) {
+    let port = connection.port;
+    if !(1024..=65534).contains(&port) {
+        connection.port = DEFAULT_PORT;
+    }
+    connection.dns_custom = connection.dns_custom.trim().to_string();
+    if connection.dns_custom.chars().count() > 253 {
+        connection.dns_custom = connection.dns_custom.chars().take(253).collect();
+    }
+}
+
+/// Repairs a profile's subscriptions, active selection and enabled flag.
+fn normalize_workspace(
+    subscriptions: &mut Vec<Subscription>,
+    active: &mut Option<u64>,
+    enabled: &mut bool,
+    next_id: &mut u64,
+) {
+    // Deduplicate subscription ids and server ids, and make sure the
+    // selected server exists.
+    let mut seen_subs = HashSet::new();
+    let mut next_sub = 1u64;
+    for sub in subscriptions.iter_mut() {
+        if sub.id == 0 || !seen_subs.insert(sub.id) {
+            while seen_subs.contains(&next_sub) {
+                next_sub += 1;
+            }
+            sub.id = next_sub;
+            seen_subs.insert(sub.id);
+        }
+        let mut seen = HashSet::new();
+        let mut next_server = 1u64;
+        for server in &mut sub.servers {
+            if server.id == 0 || !seen.insert(server.id) {
+                while seen.contains(&next_server) {
+                    next_server += 1;
+                }
+                server.id = next_server;
+                seen.insert(server.id);
+            }
+        }
+        let valid = sub
+            .selected_server
+            .is_some_and(|id| sub.servers.iter().any(|s| s.id == id));
+        if !valid {
+            sub.selected_server = sub.servers.first().map(|s| s.id);
+        }
+        sub.url = sub.url.trim().to_string();
+    }
+    if subscriptions.is_empty() {
+        *active = None;
+        *enabled = false;
+    } else {
+        let max_id = subscriptions.iter().map(|s| s.id).max().unwrap_or(0);
+        if *next_id <= max_id {
+            *next_id = max_id + 1;
+        }
+        if *next_id == 0 {
+            *next_id = 1;
+        }
+        let active_ok = active.is_some_and(|id| subscriptions.iter().any(|s| s.id == id));
+        if !active_ok {
+            *active = Some(subscriptions[0].id);
+        }
+    }
+    if *next_id == 0 {
+        *next_id = 1;
+    }
+    // Without a server on the active subscription there is nothing to connect.
+    let can_connect = active
+        .and_then(|id| subscriptions.iter().find(|s| s.id == id))
+        .and_then(|s| s.selected_server())
+        .is_some();
+    if !can_connect {
+        *enabled = false;
     }
 }
 
@@ -638,15 +1062,27 @@ impl Persisted {
 pub fn save_to_dir(dir: &std::path::Path, state: &Persisted) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     let path = dir.join("config.json");
-    let tmp = dir.join(format!("config.json.tmp-{}", std::process::id()));
-    let data = serde_json::to_string_pretty(state).map_err(std::io::Error::other)?;
-    fs::write(&tmp, &data)?;
-    if let Err(err) = fs::rename(&tmp, &path) {
-        // Windows refuses to replace a file another program holds open, so
-        // write in place when the atomic swap cannot happen.
-        let _ = fs::remove_file(&tmp);
-        fs::write(&path, &data).map_err(|_| err)?;
+    use std::io::Write;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = dir.join(format!("config.json.tmp-{suffix}"));
+    let data = serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)] {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let mut file = options.open(&tmp)?;
+    let result = (|| {
+        file.write_all(&data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, &path)
+    })();
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result?;
     Ok(())
 }
 
@@ -684,6 +1120,14 @@ pub fn config_dir() -> PathBuf {
     {
         return windows_config_dir(&|key| env::var(key).ok());
     }
+    #[cfg(not(target_os = "windows"))]
+    {
+        non_windows_config_dir()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn non_windows_config_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = env::var("HOME") {
@@ -711,6 +1155,7 @@ pub fn config_dir() -> PathBuf {
 /// Where Windows keeps Mecta's configuration. `APPDATA` is the roaming
 /// profile folder; `USERPROFILE` and `LOCALAPPDATA` are fallbacks for shells
 /// that do not pass `APPDATA` through.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_config_dir(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     let var = |key: &str| {
         env(key)
@@ -743,10 +1188,10 @@ pub fn derive_name(url: &str, index: u64) -> String {
         if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
             rest
         } else {
-            return format!("Подписка {index}");
+            return if i18n::is_english() { format!("Subscription {index}") } else { format!("Подписка {index}") };
         }
     } else {
-        return format!("Подписка {index}");
+        return if i18n::is_english() { format!("Subscription {index}") } else { format!("Подписка {index}") };
     };
     let host = rest
         .split(['/', '?', '#'])
@@ -758,7 +1203,7 @@ pub fn derive_name(url: &str, index: u64) -> String {
         .trim();
     let host = host.strip_prefix("www.").unwrap_or(host);
     if host.is_empty() {
-        return format!("Подписка {index}");
+        return if i18n::is_english() { format!("Subscription {index}") } else { format!("Подписка {index}") };
     }
     if host.chars().count() > 32 {
         let short: String = host.chars().take(31).collect();
@@ -826,6 +1271,7 @@ mod tests {
             next_id: 0,
             prefs: UiPrefs { accent: 100, glass_tint: 4.0, ..UiPrefs::default() },
             connection: ConnectionPrefs::default(),
+            ..Persisted::default()
         };
         state.normalize();
         assert_eq!(state.active, Some(5));
@@ -889,7 +1335,7 @@ mod tests {
         assert_eq!(bg.prefs.solid_color, 0x0012_3456);
         assert_eq!(bg.prefs.background_photo, "/tmp/a.png");
         assert_eq!(BackgroundMode::from_index(2), BackgroundMode::Photo);
-        assert_eq!(BackgroundMode::from_index(9), BackgroundMode::Gradient);
+        assert_eq!(BackgroundMode::from_index(9), BackgroundMode::Solid);
     }
 
     #[test]
@@ -899,7 +1345,8 @@ mod tests {
             engine: Engine::Xray,
             mode: ConnectionMode::Proxy,
             port: 12345,
-        };
+                ..ConnectionPrefs::default()
+            };
         let json = serde_json::to_string(&state).unwrap();
         let back: Persisted = serde_json::from_str(&json).unwrap();
         assert_eq!(back.connection, state.connection);
@@ -913,6 +1360,36 @@ mod tests {
     }
 
     #[test]
+    fn language_preference_round_trips_and_defaults_to_russian() {
+        let mut prefs = UiPrefs::default();
+        assert_eq!(prefs.language, Language::Russian);
+        prefs.language = Language::English;
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert!(json.contains("\"language\":\"english\""));
+        let back: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.language, Language::English);
+        let old: UiPrefs = serde_json::from_str(r#"{"dark":false,"accent":2}"#).unwrap();
+        assert_eq!(old.language, Language::Russian);
+        assert_eq!(Language::from_index(1), Language::English);
+        assert_eq!(Language::from_index(9), Language::Russian);
+    }
+
+    #[test]
+    fn nav_layout_round_trips_and_defaults_to_vertical_tabs() {
+        let mut prefs = UiPrefs::default();
+        assert_eq!(prefs.nav_layout, NavLayout::Sidebar);
+        prefs.nav_layout = NavLayout::Dock;
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert!(json.contains("\"nav_layout\":\"dock\""));
+        let back: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.nav_layout, NavLayout::Dock);
+        let old: UiPrefs = serde_json::from_str(r#"{"dark":false,"accent":2}"#).unwrap();
+        assert_eq!(old.nav_layout, NavLayout::Sidebar);
+        assert_eq!(NavLayout::from_index(0), NavLayout::Dock);
+        assert_eq!(NavLayout::from_index(9), NavLayout::Sidebar);
+    }
+
+    #[test]
     fn background_prefs_round_trip_and_default() {
         let mut prefs = UiPrefs::default();
         prefs.background = BackgroundMode::Solid;
@@ -922,7 +1399,23 @@ mod tests {
         assert_eq!(back, prefs);
         // Older configs without background fields still load.
         let old: UiPrefs = serde_json::from_str(r#"{"dark":false,"accent":2}"#).unwrap();
-        assert_eq!(old.background, BackgroundMode::Gradient);
+        assert_eq!(old.background, BackgroundMode::Solid);
         assert_eq!(old.solid_color, UiPrefs::default().solid_color);
+    }
+}
+
+#[cfg(test)]
+mod background_migration_tests {
+    use super::*;
+
+    #[test]
+    fn old_violet_default_becomes_black_or_white() {
+        let old = r#"{"prefs":{"background":"gradient","gradient_from":660019,"gradient_to":5972406,"solid_color":725024}}"#;
+        let mut state: Persisted = serde_json::from_str(old).unwrap();
+        state.normalize();
+        assert_eq!(state.prefs.background, BackgroundMode::Solid);
+        assert_eq!(state.prefs.solid(), 0x000000);
+        state.prefs.dark = false;
+        assert_eq!(state.prefs.solid(), 0xFFFFFF);
     }
 }

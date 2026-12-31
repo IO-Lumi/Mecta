@@ -76,13 +76,6 @@ pub fn bento(ui: &mut Ui, cells: &[Cell], mut f: impl FnMut(&mut Ui, usize, Rect
     ui.spacing = old_spacing;
 }
 
-/// Paints prepared `glass` and returns the surface its content sits on.
-pub fn paint_block(ui: &mut Ui, id: Id, glass: &mut Glass) -> Surface {
-    let a = ui.ctx.prepare_glass(id, glass, false);
-    ui.painter().glass(glass);
-    a.surface()
-}
-
 /// Runs `f` inside the padded content area of a block at `rect`.
 pub fn body<R>(
     ui: &mut Ui,
@@ -99,33 +92,6 @@ pub fn body<R>(
     })
 }
 
-/// Paints a glass block at `rect` and runs `f` inside its padding.
-pub fn block<R>(
-    ui: &mut Ui,
-    key: impl Hash,
-    rect: Rect,
-    material: Material,
-    f: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    block_tweaked(ui, key, rect, material, |_| {}, f)
-}
-
-/// Like [`block`], with a chance to adjust the glass before it is painted.
-pub fn block_tweaked<R>(
-    ui: &mut Ui,
-    key: impl Hash,
-    rect: Rect,
-    material: Material,
-    tweak: impl FnOnce(&mut Glass),
-    f: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    let id = ui.make_id(("block", &key));
-    let mut glass = Glass::new(rect, RADIUS, material);
-    tweak(&mut glass);
-    let surface = paint_block(ui, id, &mut glass);
-    body(ui, key, rect, surface, f)
-}
-
 /// A small rounded square with a color gradient and a white icon, placed at
 /// `center`.
 pub fn icon_badge(ui: &mut Ui, center: Vec2, size: f32, icon: Icon, color: Color) {
@@ -133,47 +99,6 @@ pub fn icon_badge(ui: &mut Ui, center: Vec2, size: f32, icon: Icon, color: Color
     let mut p = ui.painter();
     p.gradient(b, size * 0.28, color.lerp(Color::WHITE, 0.16), color, vec2(0.0, 1.0));
     p.icon(b.center(), size * 0.6, icon, Color::WHITE);
-}
-
-/// Draws a block header: a colored icon badge, a semibold title and an
-/// optional quiet note at the right.
-pub fn header(ui: &mut Ui, icon: Icon, color: Color, title: &str, note: &str) {
-    let width = ui.available_width();
-    let h = 30.0;
-    let rect = ui.allocate(vec2(width, h));
-    let text_color = ui.surface.text_color();
-    let secondary = ui.surface.secondary_color();
-    let title_l = ui.layout_text(title, &TextStyle::new(16.0).weight(Weight::Semibold));
-    let note_l = ui.layout_text(note, &TextStyle::new(12.0));
-    icon_badge(ui, vec2(rect.min.x + 15.0, rect.center().y), 30.0, icon, color);
-    let tx = rect.min.x + 40.0;
-    let mut p = ui.painter();
-    p.text(vec2(tx, rect.center().y - title_l.size.y * 0.5), &title_l, text_color);
-    if !note.is_empty() && rect.max.x - (tx + title_l.size.x + 14.0) > note_l.size.x {
-        p.text(
-            vec2(rect.max.x - note_l.size.x, rect.center().y - note_l.size.y * 0.5),
-            &note_l,
-            secondary.fade(0.82),
-        );
-    }
-}
-
-/// A row inside a block: a colored icon badge, a label and a switch at the
-/// right. Returns `true` when the switch changed.
-pub fn toggle_row(ui: &mut Ui, icon: Icon, color: Color, label: &str, value: &mut bool) -> bool {
-    let width = ui.available_width();
-    let r = ui.allocate(vec2(width, 36.0));
-    icon_badge(ui, vec2(r.min.x + 14.0, r.center().y), 28.0, icon, color);
-    let tr = Rect::from_min_size(
-        vec2(r.min.x + 40.0, r.center().y - 17.0),
-        vec2((r.width() - 40.0).max(40.0), 34.0),
-    );
-    let before = *value;
-    let accent = ui.ctx.theme.accent;
-    ui.in_rect(("toggle-row", label), tr, |ui| {
-        ui.add(Toggle::new(value).label(label).tint(accent));
-    });
-    before != *value
 }
 
 /// Fill of a quiet inset well inside a block.

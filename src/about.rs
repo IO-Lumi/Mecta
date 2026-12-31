@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rust_glass::prelude::*;
 
+use crate::i18n::tr;
 use crate::state::config_dir;
 
 /// Built-in banner used when no custom `about.svg` is found.
@@ -19,7 +20,9 @@ const MAX_SVG_EDGE: f32 = 1400.0;
 /// Longest edge of the uploaded app logo, in pixels.
 const MAX_LOGO_EDGE: u32 = 192;
 
-/// An SVG rasterized and uploaded to the GPU.
+/// An SVG rasterized and uploaded to the GPU. The banner is no longer drawn
+/// in the About card, but custom artwork is still parsed and kept ready.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub struct LoadedSvg {
     /// Texture handle from [`Context::add_image`].
@@ -30,6 +33,7 @@ pub struct LoadedSvg {
     pub height: u32,
 }
 
+#[allow(dead_code)]
 impl LoadedSvg {
     /// Width divided by height.
     pub fn aspect(&self) -> f32 {
@@ -149,7 +153,7 @@ fn decode_logo() -> Result<(u32, u32, Vec<u8>), String> {
     let rgba = decoded.to_rgba8();
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
-        return Err("пустое изображение".into());
+        return Err(tr("пустое изображение", "empty image").into());
     }
     let scaled = if w.max(h) > MAX_LOGO_EDGE {
         let scale = MAX_LOGO_EDGE as f32 / w.max(h) as f32;
@@ -174,7 +178,7 @@ pub fn render_svg(source: &str) -> Result<(u32, u32, Vec<u8>), String> {
     let width = (sw * scale).round().clamp(1.0, 4096.0) as u32;
     let height = (sh * scale).round().clamp(1.0, 4096.0) as u32;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| "не удалось создать холст".to_string())?;
+        .ok_or_else(|| tr("не удалось создать холст", "could not create canvas").to_string())?;
     {
         let mut target = pixmap.as_mut();
         resvg::render(
@@ -198,6 +202,7 @@ pub fn render_svg(source: &str) -> Result<(u32, u32, Vec<u8>), String> {
 
 /// Draws `svg` inside `area`, centered and scaled to fit without stretching.
 /// Returns the rectangle it occupied.
+#[allow(dead_code)]
 pub fn draw_svg(ui: &mut Ui, svg: &LoadedSvg, area: Rect, corner: f32) -> Rect {
     let aspect = svg.aspect();
     let mut width = area.width();
@@ -261,7 +266,8 @@ mod tests {
     #[test]
     fn template_is_recognized_and_bad_svg_is_rejected() {
         assert!(is_template(TEMPLATE_SVG));
-        assert!(is_template(&TEMPLATE_SVG.replace("\n", "\r\n")));
+        let crlf = TEMPLATE_SVG.replace("\r\n", "\n").replace('\n', "\r\n");
+        assert!(is_template(&crlf));
         assert!(!is_template("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
         assert!(render_svg("<svg").is_err());
         let (w, h, rgba) = render_svg(

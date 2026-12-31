@@ -7,3 +7,6 @@
 .DS_Store
 .idea/
 .vscode/
+clean.sh
+# Local backups
+about.svg.bak

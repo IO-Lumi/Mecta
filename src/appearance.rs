@@ -2,6 +2,7 @@
 
 use rust_glass::prelude::*;
 
+use crate::i18n::tr;
 use crate::state::UiPrefs;
 
 /// Accent color choices shown in settings.
@@ -13,6 +14,17 @@ pub const ACCENTS: [(Color, &str); 6] = [
     (Color::hex(0x34C759), "Зелёный"),
     (Color::hex(0x8E8E93), "Графит"),
 ];
+
+/// English names matching [`ACCENTS`] by index.
+pub const ACCENTS_EN: [&str; 6] = [
+    "Blue", "Purple", "Pink", "Orange", "Green", "Graphite",
+];
+
+/// Localized accent name at `index`, clamped to the palette.
+pub fn accent_name_at(index: usize) -> &'static str {
+    let index = index.min(ACCENTS.len() - 1);
+    tr(ACCENTS[index].1, ACCENTS_EN[index])
+}
 
 /// Returns the accent color at `index`, clamped to the palette.
 pub fn accent_color(index: usize) -> Color {

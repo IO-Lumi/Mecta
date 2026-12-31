@@ -12,8 +12,15 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 resvg = { version = "0.50.0", default-features = false }
 rfd = "0.18"
-ureq = "3.6"
+ureq = { version = "3.6", features = ["socks-proxy"] }
 base64 = "0.22"
+getrandom = "0.4"
+arboard = "3.7"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_Foundation"] }
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

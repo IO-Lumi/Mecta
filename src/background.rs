@@ -7,6 +7,7 @@ use image::imageops::FilterType;
 use rust_glass::paint::Painter;
 use rust_glass::prelude::*;
 
+use crate::i18n::{self, tr};
 use crate::state::{BackgroundMode, UiPrefs};
 
 /// File extensions accepted by the photo picker.
@@ -26,6 +27,21 @@ pub struct GradientPreset {
     pub to: u32,
 }
 
+impl GradientPreset {
+    /// Human readable name in the active language.
+    pub fn localized_name(&self) -> &'static str {
+        match self.name {
+            "Аврора" => tr("Аврора", "Aurora"),
+            "Закат" => tr("Закат", "Sunset"),
+            "Океан" => tr("Океан", "Ocean"),
+            "Лес" => tr("Лес", "Forest"),
+            "Ирис" => tr("Ирис", "Iris"),
+            "Графит" => tr("Графит", "Graphite"),
+            other => other,
+        }
+    }
+}
+
 /// Gradients shown as chips in Settings. The first one is the default.
 pub const GRADIENTS: [GradientPreset; 6] = [
     GradientPreset { name: "Аврора", from: 0x0A1233, to: 0x5B21B6 },
@@ -42,6 +58,22 @@ pub struct SolidPreset {
     pub name: &'static str,
     /// Color, `0xRRGGBB`.
     pub color: u32,
+}
+
+impl SolidPreset {
+    /// Human readable name in the active language.
+    pub fn localized_name(&self) -> &'static str {
+        match self.name {
+            "Полночь" => tr("Полночь", "Midnight"),
+            "Графит" => tr("Графит", "Graphite"),
+            "Океан" => tr("Океан", "Ocean"),
+            "Лес" => tr("Лес", "Forest"),
+            "Бордо" => tr("Бордо", "Bordeaux"),
+            "Слива" => tr("Слива", "Plum"),
+            "Туман" => tr("Туман", "Mist"),
+            other => other,
+        }
+    }
 }
 
 /// Solid colors shown as quick swatches in Settings.
@@ -96,16 +128,32 @@ pub struct BackgroundInk {
 /// measures its brightness. Runs on the calling thread.
 pub fn prepare_photo(path: &Path) -> Result<PreparedPhoto, String> {
     let reader = ImageReader::open(path)
-        .map_err(|err| format!("не удалось открыть файл: {err}"))?
+        .map_err(|err| {
+            if i18n::is_english() {
+                format!("failed to open file: {err}")
+            } else {
+                format!("не удалось открыть файл: {err}")
+            }
+        })?
         .with_guessed_format()
-        .map_err(|err| format!("не удалось определить формат: {err}"))?;
-    let decoded = reader
-        .decode()
-        .map_err(|err| format!("формат не поддерживается или файл повреждён: {err}"))?;
+        .map_err(|err| {
+            if i18n::is_english() {
+                format!("failed to detect format: {err}")
+            } else {
+                format!("не удалось определить формат: {err}")
+            }
+        })?;
+    let decoded = reader.decode().map_err(|err| {
+        if i18n::is_english() {
+            format!("format is not supported or the file is corrupted: {err}")
+        } else {
+            format!("формат не поддерживается или файл повреждён: {err}")
+        }
+    })?;
     let rgba = decoded.to_rgba8();
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
-        return Err("пустое изображение".into());
+        return Err(tr("пустое изображение", "empty image").into());
     }
     let resized = if w.max(h) > MAX_PHOTO_EDGE {
         let scale = MAX_PHOTO_EDGE as f32 / w.max(h) as f32;
@@ -138,12 +186,12 @@ pub fn draw(ctx: &mut Context, prefs: &UiPrefs, photo: Option<&LoadedPhoto>) {
     let mut p = ctx.background();
     match prefs.background {
         BackgroundMode::Gradient => draw_gradient(&mut p, full, prefs.gradient_from, prefs.gradient_to),
-        BackgroundMode::Solid => draw_solid(&mut p, full, prefs.solid_color),
+        BackgroundMode::Solid => draw_solid(&mut p, full, prefs.solid()),
         BackgroundMode::Photo => match photo {
-            Some(photo) => draw_photo(&mut p, full, photo, prefs.solid_color),
+            Some(photo) => draw_photo(&mut p, full, photo, prefs.solid()),
             // No photo yet (or it failed to load): keep the window pretty with
             // the gradient instead of a blank canvas.
-            None => draw_gradient(&mut p, full, prefs.gradient_from, prefs.gradient_to),
+            None => draw_solid(&mut p, full, prefs.solid()),
         },
     }
 }
@@ -189,12 +237,12 @@ fn cover_uv(image_w: u32, image_h: u32, area: Rect) -> Rect {
         // Wider than the window: trim the sides.
         let w = rect_aspect / image_aspect;
         let x = (1.0 - w) * 0.5;
-        rect(x, 0.0, x + w, 1.0)
+        rect(x, 0.0, w, 1.0)
     } else {
         // Taller than the window: trim top and bottom.
         let h = image_aspect / rect_aspect;
         let y = (1.0 - h) * 0.5;
-        rect(0.0, y, 1.0, y + h)
+        rect(0.0, y, 1.0, h)
     }
 }
 
@@ -209,10 +257,10 @@ fn gradient_luminance(from: u32, to: u32) -> f32 {
 pub fn background_luminance(prefs: &UiPrefs, photo: Option<&LoadedPhoto>) -> f32 {
     match prefs.background {
         BackgroundMode::Gradient => gradient_luminance(prefs.gradient_from, prefs.gradient_to),
-        BackgroundMode::Solid => Color::hex(prefs.solid_color & 0x00FF_FFFF).luma() * 0.97,
+        BackgroundMode::Solid => Color::hex(prefs.solid()).luma() * 0.97,
         BackgroundMode::Photo => match photo {
             Some(photo) => photo.luminance * 0.90,
-            None => gradient_luminance(prefs.gradient_from, prefs.gradient_to),
+            None => Color::hex(prefs.solid()).luma() * 0.97,
         },
     }
 }
@@ -257,7 +305,7 @@ mod tests {
     fn ink_switches_on_bright_backgrounds() {
         assert!(!ink(0.1).on_light);
         assert!(ink(0.9).on_light);
-        let prefs = UiPrefs { background: BackgroundMode::Solid, solid_color: 0xFFFFFF, ..UiPrefs::default() };
+        let prefs = UiPrefs { background: BackgroundMode::Solid, solid_color: 0xFFFFFF, solid_auto: false, ..UiPrefs::default() };
         assert!(background_luminance(&prefs, None) > 0.9);
     }
 }
