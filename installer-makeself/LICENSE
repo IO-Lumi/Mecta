@@ -1,0 +1,375 @@
+IO LUMI LICENSE
+Version 1.1, December 2026
+
+
+Everyone is permitted to copy and distribute verbatim copies of this license document, but changing it is not allowed.
+
+PREAMBLE
+
+The IO Lumi License (ILL) is a source-available software license intended to protect the rights of original authors and contributors while allowing users to obtain, study, modify, and redistribute software under clearly defined conditions.
+
+This License grants permission for personal use, modification, independent development, forking, and non-commercial redistribution. Commercial use, resale, and commercial distribution require prior written permission from the relevant copyright holder(s).
+
+The License is designed to preserve attribution, maintain access to source code, protect project identity, and ensure that third-party software remains subject to its own licensing terms.
+
+TERMS AND CONDITIONS
+
+0. DEFINITIONS
+
+For the purposes of this License, the following terms shall have the meanings assigned below.
+
+"License" means the IO Lumi License (ILL), including all terms and conditions contained in this document.
+
+"Original Work" means the software, source code, documentation, assets, and other materials originally distributed under this License.
+
+"Covered Work" means the Original Work and any modifications or derivative portions explicitly distributed under this License.
+
+"Licensee" means any individual or legal entity exercising rights granted by this License.
+
+"Copyright Holder" means the individual or legal entity holding the relevant copyright or other applicable intellectual property rights to the Covered Work.
+
+"Modification" means any change, addition, deletion, adaptation, translation, or other alteration made to the Covered Work.
+
+"Derivative Work" means a work based upon or incorporating all or part of the Covered Work, to the extent recognized by applicable copyright law.
+
+"Distribution" means making copies of the Covered Work available to another person or entity through downloads, repositories, mirrors, physical media, or other means.
+
+"Commercial Use" means use primarily intended for or directed toward commercial advantage or monetary compensation, including paid distribution, resale, paid access, or incorporation into a commercial product or service.
+
+"Written Permission" means explicit authorization provided in written form by the relevant Copyright Holder or an authorized representative.
+
+"IO Lumi" means the organization, project organization, or group operating under the IO Lumi name, where applicable. The name alone does not establish copyright ownership.
+
+"Third-Party Component" means software, code, libraries, assets, or other materials that are not originally licensed under ILL and are distributed under their own licenses.
+
+1. COPYRIGHT AND OWNERSHIP
+
+1.1. All copyright and other intellectual property rights in the Original Work remain with their respective Copyright Holders.
+
+1.2. This License does not transfer ownership of the Original Work to the Licensee.
+
+1.3. Hosting, maintaining, or distributing a Work under the IO Lumi name does not, by itself, transfer copyright ownership to IO Lumi.
+
+1.4. The Licensee shall not claim ownership of the Original Work or misrepresent the identity of its original authors.
+
+1.5. Existing copyright notices, author credits, attribution notices, and ownership statements must be preserved where applicable.
+
+1.6. The Licensee may identify themselves as the author of their own original modifications but shall not claim authorship of material created by others.
+
+2. GRANT OF RIGHTS
+
+Subject to compliance with this License, the Copyright Holder grants the Licensee a non-exclusive permission to:
+
+a) obtain and download copies of the Covered Work;
+
+b) install, execute, and use the Covered Work for personal purposes;
+
+c) study and examine its source code;
+
+d) modify, adapt, improve, and extend the Covered Work;
+
+e) create and maintain independent forks;
+
+f) use the Covered Work as a foundation for other applications and projects;
+
+g) redistribute unmodified copies without monetary compensation;
+
+h) distribute modified versions without monetary compensation, provided that the requirements of this License are satisfied;
+
+i) publish source code and modifications under the conditions established herein.
+
+All permissions remain subject to the restrictions described in this License.
+
+3. REDISTRIBUTION OF ORIGINAL COPIES
+
+3.1. The Licensee may redistribute unmodified copies of the Covered Work free of charge.
+
+3.2. Every redistributed copy must include a complete copy of this License or a clear reference to the location where the complete License can be obtained.
+
+3.3. Existing attribution notices, author credits, and other applicable legal notices must be preserved.
+
+3.4. The Licensee shall not remove or conceal notices identifying the original Copyright Holder.
+
+3.5. The Licensee shall not impose additional restrictions that contradict the rights granted by this License.
+
+3.6. Redistribution shall not be presented as an official release unless explicitly authorized under Section 11.
+
+4. DISTRIBUTION OF MODIFIED VERSIONS
+
+4.1. The Licensee may modify the Covered Work and distribute modified versions free of charge.
+
+4.2. Modified versions must clearly identify that changes have been made.
+
+4.3. The Licensee shall not present modified versions as the original unmodified Work.
+
+4.4. The Licensee must preserve relevant attribution and licensing notices.
+
+4.5. When distributing a modified version, the Licensee must provide access to the corresponding source code of modifications to the ILL-covered portions.
+
+4.6. Modifications to ILL-covered portions must remain distributed under ILL, subject to the rights of their respective Copyright Holders and applicable third-party license obligations.
+
+4.7. The Licensee shall not remove the original licensing terms from portions of the Work that remain covered by ILL.
+
+4.8. The Licensee may maintain a separate project identity, repository, name, and development direction for a modified version.
+
+5. RECIPROCAL LICENSING
+
+5.1. Modifications and derivative portions based on the Covered Work must remain available under ILL when distributed as part of a modified version, to the extent that the Licensee has the necessary rights to do so.
+
+5.2. The Licensee shall not relicense ILL-covered portions under terms that remove or contradict the conditions of this License.
+
+5.3. New and independent code that does not constitute a derivative of the Covered Work may be distributed under a separate license, provided that doing so does not violate the rights attached to the Covered Work.
+
+5.4. Nothing in this Section overrides the terms of a Third-Party Component or prevents compliance with another applicable license.
+
+5.5. Where third-party licensing obligations conflict with a requirement of this License, the applicable third-party obligations remain in force for the relevant component.
+
+6. COMMERCIAL RESTRICTIONS
+
+6.1. Commercial Use of the Covered Work is not permitted without prior Written Permission from the relevant Copyright Holder(s).
+
+6.2. The following activities require Written Permission:
+
+a) selling the Covered Work or copies thereof;
+
+b) charging users for access to the Covered Work;
+
+c) including the Covered Work in a paid product or service;
+
+d) offering paid hosting or access to a service based on the Covered Work;
+
+e) commercial redistribution or sublicensing;
+
+f) using the Covered Work as part of a commercial offering where the Covered Work itself is being commercially exploited.
+
+6.3. Free, non-commercial redistribution is permitted under the conditions of this License.
+
+6.4. The Licensee shall not circumvent these restrictions by changing the name, packaging, branding, or distribution method of the Covered Work.
+
+6.5. Commercial permission may be granted separately by the relevant Copyright Holder(s), subject to any additional written conditions.
+
+6.6. This Section does not impose ILL's commercial restrictions on Third-Party Components independently governed by their own licenses.
+
+7. APPLICATIONS BASED ON THE COVERED WORK
+
+7.1. The Licensee may use the Covered Work as a technical or software foundation for developing independent applications.
+
+7.2. Applications incorporating ILL-covered portions remain subject to this License with respect to those portions.
+
+7.3. Independent components created separately by the Licensee may be distributed under different terms, provided that they do not contain or constitute derivative portions of the Covered Work.
+
+7.4. The Licensee must clearly identify which portions of an application are distributed under ILL and which portions are governed by other licenses where such distinction is necessary.
+
+7.5. The Licensee shall not use this Section to avoid the requirements of Section 6.
+
+7.6. The use of independent APIs, interfaces, protocols, or interoperability mechanisms does not, by itself, make an independent implementation a derivative work. Applicable law determines whether a work is derivative.
+
+8. THIRD-PARTY SOFTWARE AND DEPENDENCIES
+
+8.1. The Covered Work may include, use, link to, or depend upon Third-Party Components.
+
+8.2. Third-Party Components remain governed by their respective licenses.
+
+8.3. Nothing in ILL replaces, overrides, modifies, or supersedes the terms of a Third-Party Component's license.
+
+8.4. The Licensee must comply with the applicable license requirements of each Third-Party Component.
+
+8.5. Where a Third-Party Component requires preservation of notices, publication of source code, attribution, or other conditions, those requirements must be respected.
+
+8.6. The inclusion of a Third-Party Component does not automatically make that component subject to ILL.
+
+8.7. The Copyright Holder of the Covered Work does not claim ownership of third-party code merely because it is included in the same repository or distribution.
+
+8.8. The Licensee is responsible for identifying and complying with applicable third-party licensing requirements when redistributing the Covered Work.
+
+9. LICENSE DIRECTORY AND MULTIPLE LICENSES
+
+9.1. A project using ILL may maintain a directory named LICENSES/ in the root of its repository.
+
+9.2. The LICENSES/ directory should contain the complete license texts of all licenses applicable to components distributed as part of the project.
+
+9.3. When ILL is used as the primary license of a project, the LICENSES/ directory should include the complete text of ILL alongside all applicable Third-Party Component licenses.
+
+9.4. The ILL license file should be named LicenseRef-ILL.txt or LicenseRef-ILL.md when using SPDX-compatible license identification.
+
+9.5. Third-party license files should retain their recognized SPDX identifiers in their filenames, where available.
+
+9.6. The presence of a license text in the LICENSES/ directory does not, by itself, mean that the entire project is distributed under that license.
+
+9.7. ILL governs only the original project components and modifications that are explicitly distributed under ILL.
+
+9.8. Each Third-Party Component remains subject to its own applicable license, including any conditions concerning redistribution, modification, attribution, source availability, and commercial use.
+
+9.9. A project may use multiple licenses for different components. The applicable license for each component must be clearly identifiable.
+
+9.10. If ILL is not used by a project, that project may maintain a LICENSES/ directory containing its applicable license texts without including ILL.
+
+9.11. The project should identify its primary license in its README or other prominent project documentation and explain where additional license texts can be found.
+
+9.12. Where practical, projects should identify the applicable license of individual files or components using SPDX license identifiers.
+
+9.13. For ILL-covered files, the identifier LicenseRef-ILL may be used to identify this custom license in SPDX-compatible metadata.
+
+9.14. A project using multiple licenses must not describe ILL as overriding or replacing another applicable license.
+
+10. ATTRIBUTION AND INTEGRITY
+
+10.1. The Licensee must preserve applicable attribution notices and acknowledgements.
+
+10.2. The Licensee must provide reasonable credit to the original authors and Copyright Holders when redistributing the Covered Work.
+
+10.3. The Licensee shall not falsely claim that the original authors, Copyright Holders, or IO Lumi endorse, sponsor, or support a modified version.
+
+10.4. The Licensee may add their own author information and modification notices.
+
+10.5. The Licensee shall not deliberately misrepresent the origin of the Covered Work.
+
+10.6. This Section does not prohibit legitimate criticism, independent development, or factual descriptions of the Covered Work.
+
+11. OFFICIAL RELEASES AND PROJECT IDENTITY
+
+11.1. Only IO Lumi or individuals explicitly authorized by the relevant project maintainers may designate a release as an official IO Lumi release.
+
+11.2. Independent forks and modified versions may use their own names, logos, repositories, and branding.
+
+11.3. Fork maintainers shall not falsely present their projects as official IO Lumi projects.
+
+11.4. The name, logo, trademarks, and visual identity of IO Lumi are not automatically licensed for unrestricted use by this License.
+
+11.5. This License does not grant trademark rights.
+
+11.6. A Licensee may accurately state that their project is based on, derived from, or compatible with the Covered Work, provided that such statements are not misleading.
+
+12. CONTRIBUTIONS
+
+12.1. Contributions submitted for inclusion in an ILL-licensed project must be accompanied by an explicit statement that they are offered under ILL or another arrangement accepted by the relevant Copyright Holder(s).
+
+12.2. Submission of a contribution does not automatically transfer copyright ownership.
+
+12.3. Contributors retain the rights they hold in their original contributions, subject to the licensing terms they explicitly accept.
+
+12.4. Project maintainers may establish additional contribution requirements, provided that those requirements do not retroactively alter the rights granted by this License.
+
+12.5. Contributors must not knowingly submit material that infringes the rights of third parties.
+
+13. TERMINATION
+
+13.1. The rights granted under this License automatically terminate if the Licensee materially violates its terms.
+
+13.2. Upon termination, the Licensee must cease activities that require permissions no longer granted under this License.
+
+13.3. Rights of other Licensees who have received copies or permissions in compliance with this License are not automatically terminated by the violation of another Licensee.
+
+13.4. If the violation is capable of being corrected, the Licensee may request reinstatement from the relevant Copyright Holder(s).
+
+13.5. Reinstatement is not guaranteed and may be subject to additional conditions.
+
+13.6. Termination does not affect rights or obligations that accrued before termination, to the extent permitted by applicable law.
+
+14. DISCLAIMER OF WARRANTY
+
+14.1. THE COVERED WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW.
+
+14.2. THE COPYRIGHT HOLDER(S) DISCLAIM ALL WARRANTIES, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT.
+
+14.3. THE COPYRIGHT HOLDER(S) DO NOT WARRANT THAT THE COVERED WORK WILL BE ERROR-FREE, SECURE, UNINTERRUPTED, OR COMPATIBLE WITH ALL SYSTEMS.
+
+14.4. THE LICENSEE ACCEPTS RESPONSIBILITY FOR EVALUATING THE SUITABILITY OF THE COVERED WORK FOR THEIR INTENDED USE.
+
+15. LIMITATION OF LIABILITY
+
+15.1. TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE COPYRIGHT HOLDER(S) SHALL NOT BE LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES ARISING FROM THE USE OR INABILITY TO USE THE COVERED WORK.
+
+15.2. THIS INCLUDES, WITHOUT LIMITATION, LOSS OF DATA, LOSS OF PROFITS, BUSINESS INTERRUPTION, SYSTEM FAILURE, OR OTHER COMMERCIAL OR PERSONAL LOSSES.
+
+15.3. NOTHING IN THIS LICENSE EXCLUDES OR LIMITS LIABILITY THAT CANNOT LEGALLY BE EXCLUDED OR LIMITED UNDER APPLICABLE LAW.
+
+16. LICENSE VERSIONS
+
+16.1. This document constitutes Version  of the IO Lumi License.
+
+16.2. Future versions may be published to clarify, correct, or update the terms of this License.
+
+16.3. A project distributed under a specific version of ILL remains governed by that version unless the relevant Copyright Holder(s) explicitly designate another version or grant permission for an alternative arrangement.
+
+16.4. The publication of a new version does not automatically change the terms applicable to previously distributed copies.
+
+16.5. The Licensee must refer to the version specified by the project when determining the applicable terms.
+
+17. GENERAL PROVISIONS
+
+17.1. If any provision of this License is held to be invalid or unenforceable, the remaining provisions shall remain in effect to the maximum extent permitted by applicable law.
+
+17.2. Failure to enforce any provision of this License does not constitute a permanent waiver of that provision.
+
+17.3. This License does not create an employment, partnership, agency, or joint venture relationship between the Licensee and the Copyright Holder(s).
+
+17.4. The Licensee may not claim that the Copyright Holder(s) have accepted responsibility for the Licensee's modifications or activities.
+
+17.5. This License shall be interpreted in accordance with applicable law.
+
+17.6. Nothing in this License is intended to remove rights that cannot legally be excluded under applicable law.
+
+18. ACCEPTANCE
+
+By exercising any of the rights granted under this License, the Licensee agrees to comply with its terms and conditions.
+
+If the Licensee does not agree with these terms, the Licensee is not granted permission to exercise the rights provided by this License.
+
+END OF TERMS AND CONDITIONS
+
+HOW TO APPLY THESE TERMS TO YOUR PROGRAMS
+
+To apply the IO Lumi License to a project, include a complete copy of this License in the project repository.
+
+A recommended project structure is:
+
+YourProject/
+LICENSE
+LICENSES/
+&#x20;                  LicenseRef-ILL.md
+&#x20;                  MIT.txt
+&#x20;                  GPL-3.0-only.txt
+&#x20;                  THIRD-PARTY-NOTICES.md
+&#x20;                  README.md
+src/
+
+Include only the license files that actually apply to components distributed with the project.
+
+The LICENSE file in the project root may contain a copy of ILL or a short notice identifying the primary license.
+
+For SPDX-compatible identification, use:
+
+SPDX-License-Identifier: LicenseRef-ILL
+
+For individual files, identify the applicable license where practical.
+
+For example, an ILL-covered source file may contain:
+
+// SPDX-License-Identifier: LicenseRef-ILL
+
+A file distributed under MIT may contain:
+
+// SPDX-License-Identifier: MIT
+
+A file distributed under GPL-3.0-only may contain:
+
+// SPDX-License-Identifier: GPL-3.0-only
+
+The actual identifier must match the license that legally applies to the relevant file.
+
+When distributing a project containing third-party software, include the required license texts and notices and comply with the relevant third-party license conditions.
+
+IO LUMI
+License Administration and Maintenance
+
+License: IO Lumi License (ILL)
+Version: 1.1
+Publication Year: 2026
+License Identifier: LicenseRef-ILL
+Organization: IO Lumi
+
+Official license repository:
+https://github.com/IO-Lumi
+
+END OF IO LUMI LICENSE

@@ -1,0 +1,72 @@
+* {
+    font-family: "Sans";
+    font-size: 13px;
+}
+
+window, dialog {
+    background-color: #111318;
+    color: #f1f3f9;
+}
+
+label {
+    color: #f1f3f9;
+}
+
+button {
+    background-image: none;
+    background-color: #242833;
+    color: #ffffff;
+    border: 1px solid #353b49;
+    border-radius: 12px;
+    padding: 12px 26px;
+    box-shadow: none;
+    text-shadow: none;
+    font-weight: 600;
+}
+
+button:hover, button:focus {
+    background-color: #4263eb;
+    border-color: #6380ff;
+}
+
+button:active {
+    background-color: #3451cf;
+}
+
+entry, textview, textview text, treeview {
+    background-color: #1b1e26;
+    color: #e8ebf3;
+}
+
+entry {
+    border: 1px solid #353b49;
+    border-radius: 10px;
+    padding: 12px;
+}
+
+entry:focus {
+    border-color: #6380ff;
+}
+
+progressbar trough {
+    background-color: #252936;
+    border-radius: 10px;
+    min-height: 14px;
+}
+
+progressbar progress {
+    background-image: linear-gradient(
+        to right, #4263eb, #8299ff
+    );
+    border: none;
+    border-radius: 10px;
+}
+
+separator {
+    background-color: #292e39;
+}
+
+scrollbar slider {
+    background-color: #414858;
+    border-radius: 10px;
+}
