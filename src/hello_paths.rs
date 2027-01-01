@@ -213,7 +213,10 @@ fn path_length(d: &str) -> f32 {
             }
             PathSegment::LineTo(p) => (at, p, p),
             PathSegment::QuadTo(c, p) => (
-                Point::from_xy(at.x + (c.x - at.x) * 2.0 / 3.0, at.y + (c.y - at.y) * 2.0 / 3.0),
+                Point::from_xy(
+                    at.x + (c.x - at.x) * 2.0 / 3.0,
+                    at.y + (c.y - at.y) * 2.0 / 3.0,
+                ),
                 Point::from_xy(p.x + (c.x - p.x) * 2.0 / 3.0, p.y + (c.y - p.y) * 2.0 / 3.0),
                 p,
             ),
@@ -255,5 +258,7 @@ pub fn build_hello_svg(vec: &HelloVector, progress: f32, color: &str) -> String 
             r#"<path d="{d}" fill="none" stroke="{color}" stroke-width="{STROKE_WIDTH}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{len:.2} {len:.2}" stroke-dashoffset="{dash_offset:.2}"/>"#,
         ));
     }
-    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{VIEW_W}" height="{VIEW_H}" viewBox="0 0 {VIEW_W} {VIEW_H}">{body}</svg>"#)
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{VIEW_W}" height="{VIEW_H}" viewBox="0 0 {VIEW_W} {VIEW_H}">{body}</svg>"#
+    )
 }

@@ -10,57 +10,49 @@ mod appearance;
 mod background;
 mod blocks;
 mod config;
+mod customize;
+mod feedback;
+mod hello_paths;
 mod home;
 mod i18n;
+mod jobs;
+mod latency;
+mod links;
+mod motion;
 mod onboarding;
 mod pro;
+mod processes;
 mod runtime;
 mod settings;
 mod shell;
 mod state;
 mod subscription;
+mod tray;
 mod widgets;
-mod hello_paths;
 
+use crate::feedback::Notify;
+use jobs::PhotoSource;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
+use rust_glass::WindowIcon;
 use rust_glass::geometry::smoothstep;
 use rust_glass::input::Key;
 use rust_glass::prelude::*;
-use rust_glass::WindowIcon;
 
 use crate::appearance::apply;
-use crate::i18n::tr;
 use crate::background::{BackgroundInk, LoadedPhoto, background_luminance, ink};
-use crate::runtime::{Controller, SessionKey};
+use crate::i18n::tr;
+use crate::runtime::Controller;
 use crate::state::{
-    BackgroundMode, Experience, NavLayout, Persisted, Profile, Server, Subscription, TileSize,
-    derive_name,
+    BackgroundMode, ConnectionMode, DnsMode, Engine, Experience, NavLayout, Persisted, Profile,
+    Subscription, TileSize, derive_name,
 };
 use crate::widgets::glass_alert;
-
-/// Result of one background subscription download.
-struct FetchResult {
-    /// Profile that started the download; stale answers are ignored.
-    profile_id: u64,
-    sub_id: u64,
-    url: String,
-    result: Result<Vec<Server>, String>,
-}
-
-/// Success animation shown after a new VPN subscription is added, played
-/// once when the add sheet closes.
-pub struct PayFlash {
-    /// Subscription that was just added.
-    pub sub_id: u64,
-    /// Display name shown next to the checkmark.
-    pub name: String,
-    /// When the animation started, in context seconds.
-    pub started: f64,
-}
 
 /// Draft content of the add/edit sheet.
 #[derive(Clone, Debug, Default)]
@@ -73,6 +65,7 @@ pub struct Editor {
     pub url: String,
     /// Shows the validation hint after an empty link was submitted.
     pub show_error: bool,
+    pub reveal: bool,
 }
 
 /// The whole application state.
@@ -94,6 +87,7 @@ pub struct Mecta {
     pub(crate) sheet_open: bool,
     pub(crate) delete_open: bool,
     pub(crate) delete_id: Option<u64>,
+    profile_delete: Option<u64>,
     pub(crate) reset_open: bool,
     /// Server picker sheet on Home.
     pub(crate) server_sheet_open: bool,
@@ -101,13 +95,30 @@ pub struct Mecta {
     pub(crate) resize_id: Option<u64>,
     /// Engine process supervisor.
     pub(crate) runner: Controller,
-    /// Subscriptions whose servers are being downloaded, with the URL that is
-    /// being fetched so an edited link cannot apply an old result.
-    pub(crate) fetching: HashMap<u64, String>,
+    pub(crate) fetching: HashMap<u64, jobs::Request>,
+    downloads: Option<jobs::Downloads>,
+    writer: jobs::Writer,
+    waker: Option<rust_glass::Waker>,
+    photos: jobs::Photos,
+    power_photo: customize::PowerPhoto,
+    appearance_draft: String,
+    picker: home::Picker,
+    home_picker: home::Picker,
+    customize_open: bool,
+    timings: latency::Timings,
+    hello_cache: onboarding::HelloCache,
+    dns_draft: Option<String>,
+    system_dark: Option<bool>,
+    pub(crate) horizon: Option<ImageId>,
+    aurora: Option<ImageId>,
+    horizon_rx: Option<std::sync::mpsc::Receiver<[about::Pixels; 2]>>,
+    startup: Option<std::sync::mpsc::Receiver<Result<Persisted, String>>>,
+    load_error: Option<String>,
+    icon: Option<WindowIcon>,
+    pub(crate) launch_at: Option<f64>,
+    pub(crate) running_since: Option<f64>,
     /// Last download error per subscription. Old servers are kept.
     pub(crate) fetch_errors: HashMap<u64, String>,
-    fetch_tx: Sender<FetchResult>,
-    fetch_rx: Receiver<FetchResult>,
     /// Downloads servers of empty subscriptions once after startup.
     first_frame: bool,
     /// Decoded background photo uploaded to the GPU, if any.
@@ -124,6 +135,8 @@ pub struct Mecta {
     pub(crate) onboarding_transition: Option<onboarding::Transition>,
     /// Start of the closing onboarding animation, in context seconds.
     pub(crate) onboarding_exit_at: Option<f64>,
+    /// Start of the onboarding loading step, in context seconds.
+    pub(crate) onboarding_load_at: Option<f64>,
     /// Context time when the greeting loop last started from "hello".
     pub(crate) onboarding_hello_at: f64,
     /// Start of the soft veil that fades out while the app appears.
@@ -132,12 +145,18 @@ pub struct Mecta {
     pub(crate) onboarding_name: String,
     /// Editable text of the local proxy port in Pro settings.
     pub(crate) port_draft: String,
+    /// Draft executable name or path in split tunneling settings.
+    pub(crate) split_draft: String,
+    /// Validation message for the split tunneling app field.
+    pub(crate) split_error: Option<String>,
+    /// Running executables offered by the split tunneling search field.
+    running_processes: Vec<processes::RunningProcess>,
+    /// Context time when the process snapshot was last refreshed.
+    running_processes_at: Option<f64>,
     /// Profile switcher sheet.
     pub(crate) profile_sheet_open: bool,
     /// Draft name for a new profile in the switcher sheet.
     pub(crate) new_profile_name: String,
-    /// Apple Pay style confirmation shown after adding a subscription.
-    pub(crate) pay_flash: Option<PayFlash>,
     /// Messages for failed settings such as an invalid port or DNS.
     pub(crate) port_error: Option<String>,
     pub(crate) dns_error: Option<String>,
@@ -155,23 +174,117 @@ pub struct Mecta {
     /// Requests from Settings handled after the UI pass.
     pub(crate) profile_switch_request: Option<u64>,
     pub(crate) profile_add_request: bool,
+    /// System tray icon on Linux and Windows, if it could be created.
+    tray: Option<tray::Tray>,
+    /// Hash of the last tray state to avoid rebuilding menus every frame.
+    tray_signature: Option<u64>,
+    /// Whether the window is currently shown.
+    window_visible: bool,
+    /// The tray Quit item asked the app to exit.
+    quitting: bool,
+    /// Spring for the navigation layout: 1 is the dock, 0 is a sidebar.
+    pub(crate) nav_dock: Spring,
+    /// Spring for the sidebar side: 0 is left, 1 is right.
+    pub(crate) nav_right: Spring,
+    nav_dock_target: f32,
+    nav_right_target: f32,
 }
 
 impl Mecta {
-    /// Loads persisted subscriptions and preferences.
+    #[cfg(test)]
     fn new() -> Self {
-        let (fetch_tx, fetch_rx) = mpsc::channel();
-        let state = Persisted::load();
+        Self::with_state(Persisted::load())
+    }
+
+    fn load_async(&mut self) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.startup = Some(rx);
+        self.load_error = None;
+        std::thread::spawn(move || {
+            let _ = tx.send(Persisted::load_checked());
+        });
+    }
+
+    fn startup_ready(&mut self, ctx: &mut Context) -> bool {
+        if let Some(rx) = &self.startup {
+            match rx.try_recv() {
+                Ok(Ok(state)) => {
+                    self.startup = None;
+                    self.state = state;
+                    self.tab = self.state.prefs.home.start_tab;
+                    self.last_tab = self.tab;
+                    self.settings_section = self.state.prefs.home.start_section;
+                    self.port_draft = self.state.connection.port.to_string();
+                    self.pro_mode_toggle = self.state.experience.is_pro();
+                    self.profile_name_draft = self
+                        .state
+                        .active_profile()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    self.onboarding_hello_at = ctx.time;
+                    motion::reset(ctx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    background::draw(ctx, &self.state.prefs, None);
+                    feedback::drops(ctx, ctx.screen.center(), 48.0, 0.0, true);
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    return false;
+                }
+                result => {
+                    self.startup = None;
+                    self.load_error = Some(
+                        result
+                            .ok()
+                            .and_then(Result::err)
+                            .unwrap_or_else(|| tr("Ошибка запуска", "Startup error").into()),
+                    );
+                }
+            }
+        }
+        if let Some(err) = &self.load_error {
+            background::draw(ctx, &self.state.prefs, None);
+            let area = Rect::from_center_size(ctx.screen.center(), vec2(460.0, 200.0));
+            let mut retry = false;
+            region(ctx, "read-error", area, |ui| {
+                ui.glass_panel(ui.ctx.theme.thick, |ui| {
+                    ui.subheading(tr("Настройки недоступны", "Settings unavailable"));
+                    ui.label(err);
+                    retry = ui
+                        .add(widgets::GlassButton::new(tr("Повторить", "Retry")).prominent())
+                        .clicked();
+                });
+            });
+            if retry {
+                self.load_async();
+                ctx.request_repaint();
+            }
+            return false;
+        }
+        true
+    }
+
+    fn with_state(state: Persisted) -> Self {
         let port_draft = state.connection.port.to_string();
         let pro_mode_toggle = state.experience.is_pro();
         let profile_name_draft = state
             .active_profile()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| tr("Мой профиль", "My profile").into());
+        let nav_dock = if state.prefs.nav_layout == NavLayout::Dock {
+            1.0
+        } else {
+            0.0
+        };
+        let nav_right = if state.prefs.home.sidebar_right {
+            1.0
+        } else {
+            0.0
+        };
         Self {
+            tab: state.prefs.home.start_tab,
+            last_tab: state.prefs.home.start_tab,
+            settings_section: state.prefs.home.start_section,
             state,
-            tab: 0,
-            last_tab: 0,
             tab_dir: 1.0,
             scroll_spring: Spring::new(0.0),
             scroll_pulse: 0.0,
@@ -180,14 +293,34 @@ impl Mecta {
             sheet_open: false,
             delete_open: false,
             delete_id: None,
+            profile_delete: None,
             reset_open: false,
             server_sheet_open: false,
             resize_id: None,
             runner: Controller::default(),
             fetching: HashMap::new(),
             fetch_errors: HashMap::new(),
-            fetch_tx,
-            fetch_rx,
+            writer: jobs::Writer::new(),
+            waker: None,
+            downloads: None,
+            photos: Default::default(),
+            power_photo: Default::default(),
+            appearance_draft: String::new(),
+            picker: Default::default(),
+            home_picker: Default::default(),
+            customize_open: false,
+            timings: Default::default(),
+            hello_cache: Default::default(),
+            dns_draft: None,
+            startup: None,
+            load_error: None,
+            icon: None,
+            system_dark: None,
+            horizon: None,
+            aurora: None,
+            horizon_rx: None,
+            launch_at: None,
+            running_since: None,
             first_frame: true,
             photo: None,
             brand: about::BrandAssets::default(),
@@ -196,22 +329,101 @@ impl Mecta {
             onboarding_step: 0,
             onboarding_transition: None,
             onboarding_exit_at: None,
+            onboarding_load_at: None,
             onboarding_hello_at: 0.0,
             onboarding_veil_at: None,
             onboarding_name: String::new(),
             port_draft,
+            split_draft: String::new(),
+            split_error: None,
+            running_processes: Vec::new(),
+            running_processes_at: None,
             profile_sheet_open: false,
             new_profile_name: String::new(),
-            pay_flash: None,
+
             port_error: None,
             dns_error: None,
             quick_link: String::new(),
             quick_error: false,
-            settings_section: 0,
+
             pro_mode_toggle,
             profile_name_draft,
             profile_switch_request: None,
             profile_add_request: false,
+            tray: None,
+            tray_signature: None,
+            window_visible: true,
+            quitting: false,
+            nav_dock: Spring::new(nav_dock),
+            nav_right: Spring::new(nav_right),
+            nav_dock_target: nav_dock,
+            nav_right_target: nav_right,
+        }
+    }
+
+    /// Steps the springs that move the chrome between the dock and either
+    /// sidebar. Called once per frame so the sidebar, dock bar and page all
+    /// read the same values.
+    fn step_navigation(&mut self, ctx: &mut Context) {
+        let dock_target = if self.state.prefs.nav_layout == NavLayout::Dock {
+            1.0
+        } else {
+            0.0
+        };
+        let right_target = if self.state.prefs.home.sidebar_right {
+            1.0
+        } else {
+            0.0
+        };
+        if ctx.theme.reduce_motion {
+            self.nav_dock.set(dock_target);
+            self.nav_right.set(right_target);
+        } else {
+            // Coming out of the dock, start from the side the sidebar belongs
+            // to instead of travelling across the window from its old side.
+            let leaving_dock = self.nav_dock_target > 0.5 && dock_target <= 0.5;
+            if leaving_dock && (self.nav_right.value - right_target).abs() > 0.01 {
+                self.nav_right.set(right_target);
+            }
+            let tuning = self.state.prefs.effects.spring();
+            if self.nav_dock.step(dock_target, tuning, ctx.dt) {
+                ctx.request_repaint();
+            }
+            if self.nav_right.step(right_target, tuning, ctx.dt) {
+                ctx.request_repaint();
+            }
+        }
+        self.nav_dock_target = dock_target;
+        self.nav_right_target = right_target;
+    }
+
+    /// Interpolated page rectangle while the chrome travels between layouts.
+    fn page_rect(&self, screen: Rect) -> Rect {
+        let prefs = &self.state.prefs;
+        let sidebar_w = shell::sidebar_width(screen.width(), prefs.effects.mini_sidebar);
+        let left_min = screen.min.x + shell::MARGIN + sidebar_w + shell::PAGE_GAP;
+        let left_max = screen.max.x - shell::RIGHT_MARGIN;
+        let right_min = screen.min.x + shell::RIGHT_MARGIN;
+        let right_max = screen.max.x - (shell::MARGIN + sidebar_w + shell::PAGE_GAP);
+        let right = self.nav_right.value;
+        let side_min_x = left_min + (right_min - left_min) * right;
+        let side_max_x = left_max + (right_max - left_max) * right;
+        let dock_min_x = screen.min.x + shell::MARGIN;
+        let dock_max_x = screen.max.x - shell::RIGHT_MARGIN;
+        let side_min_y = screen.min.y;
+        let side_max_y = screen.max.y;
+        let dock_min_y = shell::content_top();
+        let dock_max_y = screen.max.y - shell::DOCK_RESERVE;
+        let dock = self.nav_dock.value;
+        Rect {
+            min: vec2(
+                side_min_x + (dock_min_x - side_min_x) * dock,
+                side_min_y + (dock_min_y - side_min_y) * dock,
+            ),
+            max: vec2(
+                side_max_x + (dock_max_x - side_max_x) * dock,
+                side_max_y + (dock_max_y - side_max_y) * dock,
+            ),
         }
     }
 
@@ -238,97 +450,132 @@ impl Mecta {
             self.scroll_spring.velocity += delta.clamp(-80.0, 80.0) * 0.85;
             ui.ctx.request_repaint();
         }
-        let moving = self.scroll_spring.step(0.0, Tuning::new(0.50, 0.48), ui.ctx.dt);
+        let moving = self
+            .scroll_spring
+            .step(0.0, Tuning::new(0.50, 0.48), ui.ctx.dt);
         if moving {
             ui.ctx.request_repaint();
         }
         self.scroll_pulse = self.scroll_spring.value;
     }
 
-    /// Keeps the uploaded photo in sync with `prefs.background_photo`.
-    fn ensure_photo(&mut self, ctx: &mut Context) {
-        let want = self.state.prefs.background_photo.trim().to_string();
-        if want.is_empty() {
-            if let Some(photo) = self.photo.take() {
-                ctx.remove_image(photo.image);
+    fn server_action(&mut self, ctx: &mut Context, server_action: Option<home::ServerSheetAction>) {
+        match server_action {
+            Some(home::ServerSheetAction::Pick { sub_id, server_id }) => {
+                self.select_server(ctx, sub_id, server_id);
             }
-            self.photo_loaded_path = None;
-            return;
-        }
-        let want_path = PathBuf::from(&want);
-        if self.photo_loaded_path.as_deref() == Some(want_path.as_path())
-            && (self.photo.is_some() || self.photo_error.is_some())
-        {
-            return;
-        }
-        self.photo_loaded_path = Some(want_path.clone());
-        match self.upload_photo(ctx, &want_path) {
-            Ok(()) => self.photo_error = None,
-            Err(err) => self.photo_error = Some(err),
-        }
-    }
-
-    /// Decodes `path`, uploads it and makes it the current photo. On failure
-    /// the previous photo is kept.
-    fn upload_photo(&mut self, ctx: &mut Context, path: &Path) -> Result<(), String> {
-        let prepared = background::prepare_photo(path)?;
-        if let Some(old) = self.photo.take() {
-            ctx.remove_image(old.image);
-        }
-        let image = ctx.add_image(prepared.width, prepared.height, prepared.rgba);
-        self.photo = Some(LoadedPhoto {
-            image,
-            width: prepared.width,
-            height: prepared.height,
-            path: path.to_path_buf(),
-            luminance: prepared.luminance,
-        });
-        self.photo_loaded_path = Some(path.to_path_buf());
-        Ok(())
-    }
-
-    /// Uses `path` as the background photo, switching to photo mode.
-    fn adopt_photo(&mut self, ctx: &mut Context, path: PathBuf) {
-        match self.upload_photo(ctx, &path) {
-            Ok(()) => {
-                self.photo_error = None;
-                self.state.prefs.background = BackgroundMode::Photo;
-                self.state.prefs.background_photo = path.to_string_lossy().into_owned();
-                self.state.save();
-                ctx.toast(Some(Icon::Check), tr("Фон обновлён", "Background updated"));
-                ctx.request_relayout();
-            }
-            Err(err) => {
-                // Keep the details only when there is no working photo to show.
-                if self.photo.is_none() {
-                    self.photo_error = Some(err);
-                    let kept = self.state.prefs.background_photo.trim();
-                    self.photo_loaded_path = if kept.is_empty() { None } else { Some(PathBuf::from(kept)) };
+            Some(home::ServerSheetAction::Refresh(target)) => {
+                let ids: Vec<_> = self
+                    .state
+                    .subscriptions
+                    .iter()
+                    .filter(|s| target.is_none_or(|id| s.id == id))
+                    .map(|s| s.id)
+                    .collect();
+                for id in ids {
+                    self.start_fetch(ctx, id);
                 }
-                ctx.toast(Some(Icon::Warning), tr("Не удалось открыть изображение", "Could not open the image"));
-                ctx.request_relayout();
             }
+            Some(home::ServerSheetAction::Ping(target)) => {
+                for sub in &self.state.subscriptions {
+                    if target.is_none_or(|id| sub.id == id) {
+                        for i in 0..sub.servers.len() {
+                            self.timings.enqueue(sub, i);
+                        }
+                    }
+                }
+                ctx.request_repaint();
+            }
+            Some(home::ServerSheetAction::Close) | None => {}
         }
     }
 
-    /// Opens the system file picker and adopts the chosen image.
+    fn save(&self) {
+        self.writer.save(&self.state, self.waker.clone());
+    }
+
+    /// Refreshes the running process list at most every two seconds.
+    pub(crate) fn refresh_running_processes(&mut self, ctx: &Context, force: bool) {
+        let stale = self
+            .running_processes_at
+            .is_none_or(|at| ctx.time - at >= 2.0);
+        if force || stale {
+            self.running_processes = processes::snapshot();
+            self.running_processes_at = Some(ctx.time);
+        }
+    }
+
+    /// Executables found by the last process refresh.
+    pub(crate) fn running_processes(&self) -> &[processes::RunningProcess] {
+        &self.running_processes
+    }
+
+    fn ensure_photo(&mut self, ctx: &mut Context) {
+        if let Some(done) = self.photos.poll()
+            && let Some((path, result)) = done.result
+        {
+            match result {
+                Ok(data) => {
+                    if let Some(old) = self.photo.take() {
+                        ctx.remove_image(old.image);
+                    }
+                    self.photo = Some(LoadedPhoto {
+                        image: ctx.add_image(data.width, data.height, data.rgba),
+                        width: data.width,
+                        height: data.height,
+                        luminance: data.luminance,
+                        path: path.clone(),
+                    });
+                    self.photo_error = None;
+                    self.photo_loaded_path = Some(path.clone());
+                    if done.adopt {
+                        self.state.prefs.background = BackgroundMode::Photo;
+                        self.state.prefs.background_photo = path.to_string_lossy().into_owned();
+                        self.save();
+                        ctx.notify(Some(Icon::Check), tr("Фон обновлён", "Background updated"));
+                    }
+                }
+                Err(err) => {
+                    if self.photo.is_none() {
+                        self.photo_error = Some(err);
+                    }
+                    ctx.notify(
+                        Some(Icon::Warning),
+                        tr("Не удалось открыть изображение", "Could not open the image"),
+                    );
+                }
+            }
+            ctx.request_relayout();
+        }
+        let want = self.state.prefs.background_photo.trim();
+        if self.state.prefs.background == BackgroundMode::Photo
+            && !self.photos.busy()
+            && !want.is_empty()
+            && self.photo_loaded_path.as_deref() != Some(Path::new(want))
+        {
+            let path = PathBuf::from(want);
+            self.photo_loaded_path = Some(path.clone());
+            self.photos.request(ctx, PhotoSource::File(path), false);
+        }
+        if self.photos.busy() && ctx.waker().is_none() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
     pub(crate) fn pick_photo(&mut self, ctx: &mut Context) {
-        if !pro::custom_background_allowed() {
-            return;
-        }
-        let mut dialog = rfd::FileDialog::new()
-            .set_title(tr("Выбрать фон", "Choose background"))
-            .add_filter(tr("Изображения", "Images"), &background::PHOTO_EXTENSIONS[..]);
-        if let Some(dir) = self.photo.as_ref().and_then(|p| p.path.parent()) {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(path) = dialog.pick_file() {
-            self.adopt_photo(ctx, path);
+        if pro::custom_background_allowed() && !self.photos.busy() {
+            let dir = self
+                .photo
+                .as_ref()
+                .and_then(|p| p.path.parent())
+                .map(Path::to_owned);
+            self.photos.request(ctx, PhotoSource::Picker(dir), true);
         }
     }
 
     /// Removes the chosen photo and returns to the gradient background.
     pub(crate) fn clear_photo(&mut self, ctx: &mut Context) {
+        self.photos.cancel();
         if let Some(photo) = self.photo.take() {
             ctx.remove_image(photo.image);
         }
@@ -338,8 +585,8 @@ impl Mecta {
         if self.state.prefs.background == BackgroundMode::Photo {
             self.state.prefs.background = BackgroundMode::Solid;
         }
-        self.state.save();
-        ctx.toast(None, tr("Фото убрано", "Photo removed"));
+        self.save();
+        ctx.notify(None, tr("Фото убрано", "Photo removed"));
         ctx.request_relayout();
     }
 
@@ -350,12 +597,14 @@ impl Mecta {
     }
 
     /// Opens the sheet filled with `sub` for editing.
-    pub(crate) fn open_edit(&mut self, sub: &Subscription) {
+    pub(crate) fn open_edit(&mut self, index: usize) {
+        let sub = &self.state.subscriptions[index];
         self.editor = Editor {
             target: Some(sub.id),
             name: sub.name.clone(),
             url: sub.url.clone(),
             show_error: false,
+            reveal: false,
         };
         self.sheet_open = true;
     }
@@ -372,82 +621,82 @@ impl Mecta {
         let Some(sub) = self.state.subscriptions.iter().find(|s| s.id == sub_id) else {
             return;
         };
-        let url = sub.url.trim().to_string();
-        if url.is_empty() {
-            self.fetch_errors
-                .insert(sub_id, tr("Пустая ссылка подписки", "Subscription link is empty").into());
+        if sub.url.trim().is_empty() {
+            self.fetch_errors.insert(
+                sub_id,
+                tr("Пустая ссылка подписки", "Subscription link is empty").into(),
+            );
             ctx.request_relayout();
             return;
         }
-        if self.fetching.get(&sub_id) == Some(&url) {
+        self.fetching.entry(sub_id).or_default();
+        self.fetch_errors.remove(&sub_id);
+        ctx.request_repaint();
+    }
+
+    fn dispatch_fetches(&mut self, ctx: &mut Context) {
+        if self.fetching.is_empty() {
             return;
         }
-        self.fetching.insert(sub_id, url.clone());
-        self.fetch_errors.remove(&sub_id);
-        let tx = self.fetch_tx.clone();
-        let waker = ctx.waker();
-        let profile_id = self.state.active_profile;
-        std::thread::spawn(move || {
-            let result = subscription::load_servers(&url);
-            let _ = tx.send(FetchResult {
-                profile_id,
-                sub_id,
-                url,
-                result,
-            });
-            if let Some(waker) = waker {
-                waker.wake();
+        let pool = self.downloads.get_or_insert_with(jobs::Downloads::new);
+        for sub in &self.state.subscriptions {
+            if let Some(req) = self.fetching.get_mut(&sub.id)
+                && req.queued
+                && !pool.submit(ctx, sub, req)
+            {
+                break;
             }
-        });
-        ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if ctx.waker().is_none() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
     }
 
     /// Applies finished downloads, keeping the previously selected server when
     /// it is still present in the refreshed list.
     fn poll_fetches(&mut self, ctx: &mut Context) {
-        loop {
-            let done = match self.fetch_rx.try_recv() {
-                Ok(done) => done,
-                Err(_) => break,
-            };
-            // A download that belongs to a profile the user already left must
-            // never touch the current one, even if subscription ids collide.
-            if done.profile_id != self.state.active_profile {
+        while let Some(done) = self
+            .downloads
+            .as_ref()
+            .and_then(|d| d.results.try_recv().ok())
+        {
+            if !self
+                .fetching
+                .get(&done.id)
+                .is_some_and(|req| done.token.ptr_eq(&Arc::downgrade(&req.token)))
+            {
                 continue;
             }
-            if self.fetching.get(&done.sub_id) == Some(&done.url) {
-                self.fetching.remove(&done.sub_id);
-            }
+            self.fetching.remove(&done.id);
             let Some(sub) = self
                 .state
                 .subscriptions
                 .iter_mut()
-                .find(|s| s.id == done.sub_id)
+                .find(|s| s.id == done.id)
             else {
                 continue;
             };
-            // A stale answer for a link that was edited in the meantime.
-            if sub.url.trim() != done.url {
-                continue;
-            }
             match done.result {
                 Ok(servers) => {
-                    let old_key = sub.selected_server().map(|s| s.match_key());
+                    self.timings.forget(Some(done.id));
+                    let old_key = sub.selected_server();
                     let count = servers.len();
-                    let selected = old_key
-                        .and_then(|key| {
-                            servers
-                                .iter()
-                                .find(|s| s.match_key() == key)
-                                .map(|s| s.id)
-                        })
-                        .or_else(|| servers.first().map(|s| s.id));
-                    sub.servers = servers;
+                    let retained = old_key
+                        .and_then(|key| servers.iter().find(|s| s.same_target(key)).map(|s| s.id));
+                    let selected = retained.or_else(|| servers.first().map(|s| s.id));
+                    if self.state.active == Some(sub.id) && self.state.enabled && retained.is_none()
+                    {
+                        self.state.enabled = false;
+                    }
+                    sub.remap_favorites(&servers);
+                    sub.servers = Arc::new(servers);
+                    self.picker.invalidate();
+                    self.home_picker.invalidate();
                     sub.selected_server = selected;
                     let name = sub.name.clone();
-                    self.fetch_errors.remove(&done.sub_id);
-                    self.state.save();
-                    ctx.toast(
+                    self.fetch_errors.remove(&done.id);
+                    self.save();
+                    ctx.notify(
                         Some(Icon::Check),
                         if i18n::is_english() {
                             format!("“{}”: servers — {}", short(&name, 24), count)
@@ -459,8 +708,8 @@ impl Mecta {
                 }
                 Err(err) => {
                     let name = sub.name.clone();
-                    self.fetch_errors.insert(done.sub_id, err);
-                    ctx.toast(
+                    self.fetch_errors.insert(done.id, err);
+                    ctx.notify(
                         Some(Icon::Warning),
                         if i18n::is_english() {
                             format!("Could not refresh “{}”", short(&name, 24))
@@ -477,11 +726,7 @@ impl Mecta {
     /// Makes `server_id` from `sub_id` the active connection target.
     fn select_server(&mut self, ctx: &mut Context, sub_id: u64, server_id: u64) {
         let mut picked = None;
-        if let Some(sub) = self
-            .state
-            .subscriptions
-            .iter_mut()
-            .find(|s| s.id == sub_id)
+        if let Some(sub) = self.state.subscriptions.iter_mut().find(|s| s.id == sub_id)
             && let Some(server) = sub.servers.iter().find(|s| s.id == server_id)
         {
             sub.selected_server = Some(server_id);
@@ -489,85 +734,104 @@ impl Mecta {
         }
         if let Some(name) = picked {
             self.state.active = Some(sub_id);
-            self.state.save();
-            ctx.toast(Some(Icon::Check), if i18n::is_english() { format!("Server: {}", short(&name, 28)) } else { format!("Сервер: {}", short(&name, 28)) });
+            self.runner.clear_error();
+            self.save();
+            ctx.notify(
+                Some(Icon::Check),
+                if i18n::is_english() {
+                    format!("Server: {}", short(&name, 28))
+                } else {
+                    format!("Сервер: {}", short(&name, 28))
+                },
+            );
             ctx.request_relayout();
         }
     }
 
-    /// The session the preferences ask for right now.
-    fn desired_session(&self) -> Option<SessionKey> {
-        if !self.state.enabled {
-            return None;
-        }
-        let sub = self.state.active_subscription()?;
-        let server = sub.selected_server()?.clone();
-        if !server.is_valid() {
-            return None;
-        }
-        Some(SessionKey {
-            sub_id: sub.id,
-            server_id: server.id,
-            server,
-            prefs: self.state.connection.clone(),
-        })
-    }
-
-    /// Starts, restarts or stops the engine to match the current state.
+    /// Reconcile intent before reading status, discarding failures for a
+    /// superseded target. No OS, filesystem or process calls on this path.
     fn tick_runtime(&mut self, ctx: &mut Context) {
-        if let Some(message) = self.runner.poll() {
-            if self.state.enabled {
-                self.state.enabled = false;
-                self.state.save();
-            }
-            ctx.toast(
-                Some(Icon::Warning),
-                if i18n::is_english() {
-                    format!("Connection interrupted: {}", short(&message, 70))
-                } else {
-                    format!("Подключение прервано: {}", short(&message, 70))
-                },
-            );
+        let target = self
+            .state
+            .active_subscription()
+            .filter(|_| self.state.enabled)
+            .and_then(|sub| {
+                sub.selected_server()
+                    .filter(|s| s.is_valid())
+                    .map(|s| (sub.id, s, &self.state.connection))
+            });
+        self.runner.sync(target, ctx.waker());
+        if self.state.enabled && target.is_none() {
+            self.state.enabled = false;
+            self.save();
+        }
+        if let Some(err) = self.runner.poll() {
+            self.state.enabled = false;
+            self.save();
+            ctx.notify(Some(Icon::Warning), short(&err, 72));
             ctx.request_relayout();
         }
-        let desired = self.desired_session();
-        if let Err(err) = self.runner.sync(desired) {
-            if self.state.enabled {
-                self.state.enabled = false;
-                self.state.save();
+        if self.runner.is_connected() {
+            if self.running_since.is_none() {
+                self.running_since = Some(ctx.time);
+                ctx.request_relayout();
             }
-            ctx.toast(
-                Some(Icon::Warning),
-                if i18n::is_english() {
-                    format!("Could not connect: {}", short(&err, 70))
-                } else {
-                    format!("Не удалось подключиться: {}", short(&err, 70))
-                },
-            );
-            ctx.request_relayout();
-        }
-        if self.runner.is_connecting() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        } else if self.runner.is_connected() {
-            // Keep checking the process so a crash is noticed.
-            ctx.request_repaint_after(Duration::from_millis(250));
+            if self.tab == 0 {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        } else {
+            self.running_since = None;
+            if self.runner.is_connecting() && self.waker.is_none() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
         }
     }
 
     /// Writes the subscription edited in the sheet into the state.
-    fn commit_editor(&mut self, ctx: &mut Context) {
-        let url = self.editor.url.trim().to_string();
-        let name = self.editor.name.trim().to_string();
+    /// Accepts both raw links/configuration text and Mecta/Incy crypt1
+    /// envelopes, storing the decoded destination as the subscription URL.
+    fn commit_editor(&mut self, ctx: &mut Context) -> bool {
+        let raw = self.editor.url.trim().to_string();
+        if raw.is_empty() {
+            self.editor.show_error = true;
+            ctx.request_relayout();
+            return false;
+        }
+        let (url, embedded_name) = match crate::links::decode(&raw) {
+            Ok(Some(link)) => (link.url, link.name),
+            Ok(None) => (raw, String::new()),
+            Err(err) => {
+                self.editor.show_error = true;
+                ctx.notify(Some(Icon::Warning), err);
+                ctx.request_relayout();
+                return false;
+            }
+        };
+        let draft_name = self.editor.name.trim().to_string();
+        let name = if draft_name.is_empty() {
+            embedded_name
+        } else {
+            draft_name
+        };
         if let Some(id) = self.editor.target {
             let mut display = String::new();
             let mut reload = false;
             if let Some(sub) = self.state.subscriptions.iter_mut().find(|s| s.id == id) {
                 let old_url = sub.url.trim().to_string();
-                display = if name.is_empty() { derive_name(&url, id) } else { name };
+                display = if name.is_empty() {
+                    derive_name(&url, id)
+                } else {
+                    name.clone()
+                };
+                self.picker.invalidate();
+                self.home_picker.invalidate();
                 sub.name = display.clone();
                 sub.url = url.clone();
                 if old_url != url {
-                    sub.servers.clear();
+                    sub.servers = Default::default();
+                    sub.favorites.clear();
+                    self.fetching.remove(&id);
+                    self.timings.forget(Some(id));
                     sub.selected_server = None;
                     reload = true;
                     if self.state.active == Some(id) {
@@ -575,30 +839,43 @@ impl Mecta {
                     }
                 }
             }
-            self.state.save();
+            self.save();
             if reload {
                 self.start_fetch(ctx, id);
-                ctx.toast(
+                ctx.notify(
                     Some(Icon::Download),
                     if i18n::is_english() {
                         format!("“{}”: link changed, loading servers", short(&display, 24))
                     } else {
-                        format!("«{}»: ссылка изменена, загружаю серверы", short(&display, 24))
+                        format!(
+                            "«{}»: ссылка изменена, загружаю серверы",
+                            short(&display, 24)
+                        )
                     },
                 );
             } else {
-                ctx.toast(Some(Icon::Check), tr("Изменения сохранены", "Changes saved"));
+                ctx.notify(
+                    Some(Icon::Check),
+                    tr("Изменения сохранены", "Changes saved"),
+                );
             }
             ctx.request_relayout();
         } else {
             let id = self.state.next_id.max(1);
             self.state.next_id = id + 1;
-            let display = if name.is_empty() { derive_name(&url, id) } else { name };
+            let display = if name.is_empty() {
+                derive_name(&url, id)
+            } else {
+                name
+            };
+            self.picker.invalidate();
+            self.home_picker.invalidate();
             self.state.subscriptions.push(Subscription {
                 id,
                 name: display.clone(),
                 url,
-                servers: Vec::new(),
+                servers: Default::default(),
+                favorites: Default::default(),
                 selected_server: None,
                 size: TileSize::Small,
             });
@@ -606,14 +883,9 @@ impl Mecta {
             // connection waits for its servers to arrive.
             self.state.active = Some(id);
             self.state.enabled = false;
-            self.state.save();
+            self.save();
             self.start_fetch(ctx, id);
-            self.pay_flash = Some(PayFlash {
-                sub_id: id,
-                name: display.clone(),
-                started: ctx.time,
-            });
-            ctx.toast(
+            ctx.notify(
                 Some(Icon::Check),
                 if i18n::is_english() {
                     format!("Subscription “{}” added", short(&display, 28))
@@ -623,11 +895,16 @@ impl Mecta {
             );
             ctx.request_relayout();
         }
+        true
     }
 
     /// Removes the subscription `id`, choosing a new active profile if needed.
     fn remove_subscription(&mut self, ctx: &mut Context, id: u64) {
         let was_active = self.state.active == Some(id);
+        if was_active {
+            self.state.enabled = false;
+            self.runner.clear_error();
+        }
         let name = self
             .state
             .subscriptions
@@ -639,16 +916,32 @@ impl Mecta {
         if self.resize_id == Some(id) {
             self.resize_id = None;
         }
+        self.picker.invalidate();
+        self.home_picker.invalidate();
         self.fetching.remove(&id);
+        self.timings.forget(Some(id));
         self.fetch_errors.remove(&id);
         if self.state.subscriptions.is_empty() {
             self.state.active = None;
             self.state.enabled = false;
-        } else if was_active || !self.state.subscriptions.iter().any(|s| Some(s.id) == self.state.active) {
+        } else if was_active
+            || !self
+                .state
+                .subscriptions
+                .iter()
+                .any(|s| Some(s.id) == self.state.active)
+        {
             self.state.active = Some(self.state.subscriptions[0].id);
         }
-        self.state.save();
-        ctx.toast(Some(Icon::Trash), if i18n::is_english() { format!("Subscription “{}” removed", short(&name, 28)) } else { format!("Подписка «{}» удалена", short(&name, 28)) });
+        self.save();
+        ctx.notify(
+            Some(Icon::Trash),
+            if i18n::is_english() {
+                format!("Subscription “{}” removed", short(&name, 28))
+            } else {
+                format!("Подписка «{}» удалена", short(&name, 28))
+            },
+        );
         ctx.request_relayout();
     }
 
@@ -674,9 +967,7 @@ impl Mecta {
     /// Switches the active profile: stops the engine, saves the old workspace
     /// and loads the target profile with fresh, disconnected runtime state.
     pub(crate) fn switch_profile(&mut self, ctx: &mut Context, id: u64) {
-        if id == self.state.active_profile
-            || !self.state.profiles.iter().any(|p| p.id == id)
-        {
+        if id == self.state.active_profile || !self.state.profiles.iter().any(|p| p.id == id) {
             return;
         }
         let target = self
@@ -696,6 +987,12 @@ impl Mecta {
         self.state.adopt_profile(&target);
         self.state.enabled = false;
         self.fetching.clear();
+        self.picker = Default::default();
+        self.home_picker = Default::default();
+        self.timings.forget(None);
+        self.dns_draft = None;
+        self.dns_error = None;
+        self.port_error = None;
         self.fetch_errors.clear();
         self.editor = Editor::default();
         self.sheet_open = false;
@@ -705,7 +1002,7 @@ impl Mecta {
         self.server_sheet_open = false;
         self.resize_id = None;
         self.profile_sheet_open = false;
-        self.pay_flash = None;
+
         self.port_error = None;
         self.dns_error = None;
         self.quick_link.clear();
@@ -717,13 +1014,20 @@ impl Mecta {
             .unwrap_or_else(|| tr("Мой профиль", "My profile").into());
         self.pro_mode_toggle = self.state.experience.is_pro();
         self.port_draft = self.state.connection.port.to_string();
-        self.state.save();
+        self.save();
         let name = self
             .state
             .active_profile()
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        ctx.toast(Some(Icon::User), if i18n::is_english() { format!("Profile: {}", short(&name, 26)) } else { format!("Профиль: {}", short(&name, 26)) });
+        ctx.notify(
+            Some(Icon::User),
+            if i18n::is_english() {
+                format!("Profile: {}", short(&name, 26))
+            } else {
+                format!("Профиль: {}", short(&name, 26))
+            },
+        );
         self.fetch_empty(ctx);
         ctx.request_relayout();
     }
@@ -733,7 +1037,11 @@ impl Mecta {
         let id = self.state.next_profile_id();
         let name = name.trim();
         let name = if name.is_empty() {
-            if i18n::is_english() { format!("Profile {id}") } else { format!("Профиль {id}") }
+            if i18n::is_english() {
+                format!("Profile {id}")
+            } else {
+                format!("Профиль {id}")
+            }
         } else {
             short(name, 40).trim().to_string()
         };
@@ -760,8 +1068,15 @@ impl Mecta {
             .map(|p| p.name.clone())
             .unwrap_or_default();
         self.state.profiles.retain(|p| p.id != id);
-        self.state.save();
-        ctx.toast(Some(Icon::Trash), if i18n::is_english() { format!("Profile “{}” removed", short(&name, 24)) } else { format!("Профиль «{}» удалён", short(&name, 24)) });
+        self.save();
+        ctx.notify(
+            Some(Icon::Trash),
+            if i18n::is_english() {
+                format!("Profile “{}” removed", short(&name, 24))
+            } else {
+                format!("Профиль «{}» удалён", short(&name, 24))
+            },
+        );
         ctx.request_relayout();
     }
 
@@ -776,8 +1091,202 @@ impl Mecta {
         if let Some(profile) = self.state.profiles.iter_mut().find(|p| p.id == id) {
             profile.name = name;
         }
-        self.state.save();
+        self.save();
         ctx.request_relayout();
+    }
+
+    /// Keeps the tray menu and tooltip in sync with the current state.
+    fn sync_tray(&mut self) {
+        if self.tray.is_none() {
+            return;
+        }
+        let ready = self
+            .state
+            .active_subscription()
+            .and_then(|sub| sub.selected_server())
+            .is_some_and(|server| server.is_valid());
+        let connected = self.state.enabled && self.runner.is_connected();
+        let split_available = !self.state.connection.split.apps.is_empty();
+        let signature = {
+            let mut hash = DefaultHasher::new();
+            (
+                i18n::is_english(),
+                self.state.onboarded,
+                connected,
+                self.state.enabled,
+                ready,
+                self.state.active,
+                self.state.connection.mode.index(),
+                self.state.connection.engine.index(),
+                self.state.connection.dns.index(),
+                self.state.connection.split.enabled,
+                split_available,
+            )
+                .hash(&mut hash);
+            for sub in &self.state.subscriptions {
+                (sub.id, &sub.name, sub.selected_server, sub.servers.len()).hash(&mut hash);
+                for server in sub.servers.iter() {
+                    (server.id, &server.name, server.is_valid()).hash(&mut hash);
+                }
+            }
+            hash.finish()
+        };
+        if self.tray_signature == Some(signature) {
+            return;
+        }
+        self.tray_signature = Some(signature);
+        let state = tray::State {
+            english: i18n::is_english(),
+            onboarded: self.state.onboarded,
+            connected,
+            enabled: self.state.enabled,
+            can_toggle: self.state.onboarded && (ready || self.state.enabled),
+            active_sub: self.state.active,
+            mode: self.state.connection.mode.index(),
+            engine: self.state.connection.engine.index(),
+            dns: self.state.connection.dns.index(),
+            split_enabled: self.state.connection.split.enabled,
+            split_available,
+            subscriptions: self
+                .state
+                .subscriptions
+                .iter()
+                .map(|sub| tray::SubscriptionEntry {
+                    id: sub.id,
+                    name: sub.name.clone(),
+                    selected: sub.selected_server,
+                    servers: sub
+                        .servers
+                        .iter()
+                        .map(|server| tray::ServerEntry {
+                            id: server.id,
+                            name: server.name.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
+        if let Some(tray) = self.tray.as_mut() {
+            tray.sync(state);
+        }
+    }
+
+    /// Shows the window from the tray or hides it there.
+    fn set_window_visible(&mut self, ctx: &mut Context, visible: bool) {
+        let was_visible = self.window_visible;
+        self.window_visible = visible;
+        if visible {
+            ctx.show_window();
+            if !was_visible {
+                ctx.set(Id::new("page-appear"), Spring::new(0.0));
+                motion::reset(ctx);
+                if self.state.prefs.effects.launch && !ctx.theme.reduce_motion {
+                    self.launch_at = Some(ctx.time);
+                }
+                ctx.request_repaint();
+            }
+        } else {
+            ctx.hide_window();
+        }
+    }
+
+    /// Mirrors the Home power button for the tray connection item.
+    fn toggle_tray_connection(&mut self, ctx: &mut Context) {
+        if !self.state.onboarded {
+            return;
+        }
+        let ready = self
+            .state
+            .active_subscription()
+            .and_then(|sub| sub.selected_server())
+            .is_some_and(|server| server.is_valid());
+        if ready || self.state.enabled {
+            self.runner.clear_error();
+            self.state.enabled = !self.state.enabled;
+            self.save();
+            ctx.request_relayout();
+        }
+    }
+
+    /// Applies tray clicks and menu actions queued since the last frame.
+    fn poll_tray(&mut self, ctx: &mut Context) {
+        let actions = match &self.tray {
+            Some(tray) => tray.drain(),
+            None => return,
+        };
+        for action in actions {
+            match action {
+                tray::Action::Open => self.set_window_visible(ctx, true),
+                tray::Action::ToggleVisibility => {
+                    let visible = !self.window_visible;
+                    self.set_window_visible(ctx, visible);
+                }
+                tray::Action::Toggle => self.toggle_tray_connection(ctx),
+                tray::Action::Quit => {
+                    self.quitting = true;
+                    ctx.quit();
+                    break;
+                }
+                tray::Action::SelectServer { sub, server } => {
+                    self.select_server(ctx, sub, server);
+                }
+                tray::Action::Refresh => {
+                    if self.state.onboarded {
+                        let ids: Vec<u64> =
+                            self.state.subscriptions.iter().map(|sub| sub.id).collect();
+                        for id in ids {
+                            self.start_fetch(ctx, id);
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+                tray::Action::SetMode(index) => {
+                    if self.state.onboarded {
+                        let mode = ConnectionMode::from_index(index);
+                        if self.state.connection.mode != mode {
+                            self.state.connection.mode = mode;
+                            self.runner.clear_error();
+                            self.save();
+                            ctx.request_relayout();
+                        }
+                    }
+                }
+                tray::Action::SetEngine(index) => {
+                    if self.state.onboarded {
+                        let engine = Engine::from_index(index);
+                        if self.state.connection.engine != engine {
+                            self.state.connection.engine = engine;
+                            self.runner.clear_error();
+                            self.save();
+                            ctx.request_relayout();
+                        }
+                    }
+                }
+                tray::Action::SetDns(index) => {
+                    if self.state.onboarded && index < 4 {
+                        let dns = DnsMode::from_index(index);
+                        if self.state.connection.dns != dns {
+                            self.state.connection.dns = dns;
+                            if dns != DnsMode::Custom {
+                                self.dns_draft = None;
+                                self.dns_error = None;
+                            }
+                            self.runner.clear_error();
+                            self.save();
+                            ctx.request_relayout();
+                        }
+                    }
+                }
+                tray::Action::ToggleSplit => {
+                    if self.state.onboarded && !self.state.connection.split.apps.is_empty() {
+                        self.state.connection.split.enabled = !self.state.connection.split.enabled;
+                        self.runner.clear_error();
+                        self.save();
+                        ctx.request_relayout();
+                    }
+                }
+            }
+        }
     }
 
     /// Applies the editable port draft if it is a valid proxy port.
@@ -790,7 +1299,7 @@ impl Mecta {
         }
         if self.state.connection.port != port {
             self.state.connection.port = port;
-            self.state.save();
+            self.save();
             return true;
         }
         true
@@ -817,20 +1326,14 @@ pub(crate) fn short(text: &str, max: usize) -> String {
 /// here and feeding `input.text` makes paste work no matter which frame the
 /// modifier change landed in; when `rust-glass` did handle paste itself the
 pub(crate) fn pull_clipboard_paste(ctx: &mut Context) {
-    let mod_down = ctx.input.modifiers.command || ctx.input.modifiers.ctrl;
-    if !mod_down {
+    let paste = ctx.input.keys.iter().position(|(key, modifiers)| {
+        let chord = modifiers.command || modifiers.ctrl;
+        chord && matches!(key, Key::Char('v' | 'V' | 'м' | 'М' | '\x16'))
+    });
+    let Some(index) = paste else {
         return;
-    }
-
-    let is_paste = ctx.input.take_key(Key::Char('v'))
-        || ctx.input.take_key(Key::Char('V'))
-        || ctx.input.take_key(Key::Char('м'))
-        || ctx.input.take_key(Key::Char('М'))
-        || ctx.input.take_key(Key::Char('\x16'));
-
-    if !is_paste {
-        return;
-    }
+    };
+    ctx.input.keys.remove(index);
 
     pull_clipboard_paste_with(ctx, || {
         arboard::Clipboard::new()
@@ -839,13 +1342,9 @@ pub(crate) fn pull_clipboard_paste(ctx: &mut Context) {
     });
 }
 
-
 /// Testable core of [`pull_clipboard_paste`]: reads `read` and appends clean
 /// text to `input.text`.
-pub(crate) fn pull_clipboard_paste_with(
-    ctx: &mut Context,
-    read: impl FnOnce() -> Option<String>,
-) {
+pub(crate) fn pull_clipboard_paste_with(ctx: &mut Context, read: impl FnOnce() -> Option<String>) {
     let Some(text) = read() else { return };
     // Keep newlines for multi-line fields; strip CR and other controls.
     let clean: String = text
@@ -860,27 +1359,98 @@ pub(crate) fn pull_clipboard_paste_with(
 }
 
 impl App for Mecta {
+    fn window_created(&mut self, window: &rust_glass::winit::window::Window) {
+        self.system_dark = window
+            .theme()
+            .map(|t| t == rust_glass::winit::window::Theme::Dark);
+    }
+
     fn setup(&mut self, ctx: &mut Context) {
         i18n::set(self.state.prefs.language);
+        self.waker = ctx.waker();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.horizon_rx = Some(rx);
+        let waker = ctx.waker();
+        std::thread::spawn(move || {
+            let _ = tx.send([
+                about::render_svg(include_str!("../assets/horizon.svg")),
+                about::render_svg(include_str!("../assets/aurora.svg")),
+            ]);
+            if let Some(w) = waker {
+                w.wake();
+            }
+        });
         widgets::load_fonts(ctx);
         self.ensure_photo(ctx);
-        if !self.brand.loaded {
-            self.brand = about::BrandAssets::load(ctx);
+        if let Some(icon) = self.icon.take().or_else(app_window_icon) {
+            if let Some(waker) = ctx.waker()
+                && std::env::var_os("MECTA_NO_TRAY").is_none()
+            {
+                match tray::Tray::new(icon.clone(), waker) {
+                    Ok(tray) => self.tray = Some(tray),
+                    Err(err) => eprintln!("mecta: system tray unavailable: {err}"),
+                }
+            }
+            self.brand.logo = Some(ctx.add_image(icon.width, icon.height, icon.rgba));
         }
         apply(ctx, &self.state.prefs);
     }
 
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+        self.poll_tray(ctx);
+        if !self.startup_ready(ctx) {
+            self.sync_tray();
+            return;
+        }
         i18n::set(self.state.prefs.language);
+        self.sync_tray();
         self.ensure_photo(ctx);
-        if !self.brand.loaded {
-            self.brand = about::BrandAssets::load(ctx);
+        if self.power_photo.update(ctx, &mut self.state.prefs) {
+            self.save();
+        }
+
+        if let Some(rx) = &self.horizon_rx {
+            match rx.try_recv() {
+                Ok(results) => {
+                    [self.horizon, self.aurora] = results
+                        .map(|result| result.ok().map(|(w, h, bytes)| ctx.add_image(w, h, bytes)));
+                    self.horizon_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if self.waker.is_none() {
+                        ctx.request_repaint_after(Duration::from_millis(32));
+                    }
+                }
+                _ => {
+                    self.horizon_rx = None;
+                    eprintln!("mecta: could not load landscape");
+                }
+            }
+        }
+        if self.state.prefs.system_theme
+            && let Some(dark) = self.system_dark
+        {
+            self.state.prefs.dark = dark;
         }
         apply(ctx, &self.state.prefs);
+        self.step_navigation(ctx);
         background::draw(ctx, &self.state.prefs, self.photo.as_ref());
 
+        if let Some(t) = self.launch_at
+            && (ctx.time - t) * self.state.prefs.effects.speed as f64 > 0.62
+        {
+            self.launch_at = None;
+        }
         if self.first_frame {
             self.first_frame = false;
+            if self.state.prefs.effects.launch && !ctx.theme.reduce_motion {
+                self.launch_at = Some(ctx.time);
+            }
+            if !ctx.theme.reduce_motion && self.state.prefs.effects.morph {
+                ctx.set(Id::new("page-appear"), Spring::new(0.0));
+            }
+            motion::reset(ctx);
+            ctx.request_repaint();
             let empty: Vec<u64> = self
                 .state
                 .subscriptions
@@ -893,6 +1463,15 @@ impl App for Mecta {
             }
         }
         self.poll_fetches(ctx);
+        let checking = self.timings.progress().is_some();
+        let changed_engine = self.timings.engine() != Some(self.state.connection.engine);
+        self.timings.poll(ctx, self.state.connection.engine);
+        if (changed_engine || checking && self.timings.progress().is_none())
+            && self.state.prefs.effects.server_order == 2
+        {
+            self.picker.invalidate();
+            self.home_picker.invalidate();
+        }
 
         // Clipboard paste works even when the key arrives with a stale
         // modifier snapshot from the host layer.
@@ -903,19 +1482,28 @@ impl App for Mecta {
         if !self.state.onboarded {
             self.tick_runtime(ctx);
             onboarding::screen(ctx, self);
+            self.sync_tray();
+            feedback::show(ctx, self);
             return;
         }
 
         let screen = ctx.screen;
         let modal_open = self.sheet_open
             || self.delete_open
+            || self.profile_delete.is_some()
             || self.reset_open
+            || self.customize_open
             || self.server_sheet_open
             || self.profile_sheet_open;
 
         // Keyboard shortcuts: Ctrl/Cmd+1 and +2 switch tabs, Ctrl/Cmd+N adds a
         // subscription on Home.
-        if !modal_open && ctx.input.modifiers.command {
+        if !modal_open && (ctx.input.modifiers.command || ctx.input.modifiers.ctrl) {
+            if ctx.input.take_key(Key::Char('f')) {
+                self.picker.open();
+                self.server_sheet_open = true;
+                ctx.request_relayout();
+            }
             let mut switched = false;
             if ctx.input.take_key(Key::Char('1')) && self.tab != 0 {
                 self.tab = 0;
@@ -927,6 +1515,7 @@ impl App for Mecta {
             }
             if switched {
                 ctx.set(Id::new("page-appear"), Spring::new(0.0));
+                motion::reset(ctx);
                 ctx.request_relayout();
             }
             if self.tab == 0 && ctx.input.take_key(Key::Char('n')) {
@@ -953,8 +1542,9 @@ impl App for Mecta {
             if new_mode == Experience::Simple && self.settings_section == 3 {
                 self.settings_section = 0;
             }
-            self.state.save();
+            self.save();
             ctx.set(Id::new("page-appear"), Spring::new(0.0));
+            motion::reset(ctx);
             ctx.request_relayout();
         }
 
@@ -966,33 +1556,28 @@ impl App for Mecta {
             self.scroll_spring.set(0.0);
             self.scroll_pulse = 0.0;
             ctx.set(Id::new("page-appear"), Spring::new(0.0));
+            motion::reset(ctx);
         }
 
-        // The page springs in when a tab is opened (with a little overshoot).
-        let appear = ctx.animate(Id::new("page-appear"), 1.0, Tuning::new(0.44, 0.62));
+        // The page springs in from the side of the chosen tab. The slide uses
+        // the raw spring value, so the overshoot stays visible as a small
+        // bounce while the content fades in smoothly.
+        let animate_page = !ctx.theme.reduce_motion && self.state.prefs.effects.morph;
+        let appear = if animate_page {
+            ctx.animate(
+                Id::new("page-appear"),
+                1.0,
+                self.state.prefs.effects.spring(),
+            )
+        } else {
+            1.0
+        };
         let k = appear.clamp(0.0, 1.0);
         let eased = k * k * (3.0 - 2.0 * k);
-        let dx = (1.0 - appear) * 48.0 * self.tab_dir;
-        let dy = (1.0 - k) * 10.0;
-        let (page_left, page_top, page_bottom) = match self.state.prefs.nav_layout {
-            NavLayout::Sidebar => {
-                let sidebar_w = shell::sidebar_width(screen.width());
-                (
-                    screen.min.x + shell::MARGIN + sidebar_w + shell::PAGE_GAP,
-                    screen.min.y,
-                    screen.max.y,
-                )
-            }
-            NavLayout::Dock => (
-                screen.min.x + shell::MARGIN,
-                shell::content_top(),
-                screen.max.y - shell::DOCK_RESERVE,
-            ),
-        };
-        let mut area = Rect {
-            min: vec2(page_left + dx, page_top + dy),
-            max: vec2(screen.max.x - shell::RIGHT_MARGIN + dx, page_bottom + dy),
-        };
+        let slide = if animate_page { appear } else { 1.0 };
+        let dx = (1.0 - slide) * 56.0 * self.tab_dir;
+        let dy = (1.0 - slide) * 12.0;
+        let mut area = self.page_rect(screen).translate(vec2(dx, dy));
         // A subtle elastic follow-through while scrolling, without changing
         // the layout width/height so the scroll area stays stable.
         let pulse = self.scroll_pulse.clamp(-18.0, 18.0);
@@ -1022,20 +1607,18 @@ impl App for Mecta {
         // Add/edit sheet, called every frame so it can animate out.
         let was_open = self.sheet_open;
         let outcome = home::editor_sheet(ctx, &mut self.sheet_open, &mut self.editor);
-        if outcome == home::EditorOutcome::Save && (was_open || self.sheet_open) {
-            self.commit_editor(ctx);
+        if outcome == home::EditorOutcome::Save
+            && (was_open || self.sheet_open)
+            && !self.commit_editor(ctx)
+        {
+            self.sheet_open = true;
         }
 
         // Server picker sheet. It stays open while a refresh is running.
         let mut server_open = self.server_sheet_open;
         let server_action = home::server_sheet(ctx, &mut server_open, self);
-        match server_action {
-            Some(home::ServerSheetAction::Pick { sub_id, server_id }) => {
-                self.select_server(ctx, sub_id, server_id);
-            }
-            Some(home::ServerSheetAction::Refresh(id)) => self.start_fetch(ctx, id),
-            Some(home::ServerSheetAction::Close) | None => {}
-        }
+        self.server_action(ctx, server_action);
+        customize::sheet_editor(ctx, self);
         self.server_sheet_open = server_open;
 
         // Profile switcher sheet for shared computers.
@@ -1050,8 +1633,37 @@ impl App for Mecta {
                 let name = std::mem::take(&mut self.new_profile_name);
                 self.add_profile(ctx, &name);
             }
-            Some(shell::ProfileSheetAction::Remove(id)) => self.remove_profile(ctx, id),
+            Some(shell::ProfileSheetAction::Remove(id)) => {
+                self.profile_delete = Some(id);
+                ctx.request_relayout();
+            }
             None => {}
+        }
+
+        let mut confirm_profile = self.profile_delete.is_some();
+        let name = self
+            .profile_delete
+            .and_then(|id| self.state.profiles.iter().find(|p| p.id == id))
+            .map(|p| short(&p.name, 35))
+            .unwrap_or_default();
+        let message = if i18n::is_english() {
+            format!("“{name}” and its subscriptions will be permanently deleted.")
+        } else {
+            format!("Профиль «{name}» и его подписки будут удалены без возможности восстановления.")
+        };
+        if let Some(1) = glass_alert(
+            ctx,
+            Id::new("delete-profile"),
+            &mut confirm_profile,
+            tr("Удалить профиль?", "Delete profile?"),
+            &message,
+            &[tr("Отмена", "Cancel"), tr("Удалить", "Delete")],
+        ) && let Some(id) = self.profile_delete
+        {
+            self.remove_profile(ctx, id);
+        }
+        if !confirm_profile {
+            self.profile_delete = None;
         }
 
         // Delete confirmation.
@@ -1063,22 +1675,34 @@ impl App for Mecta {
                 .map(|s| s.name.clone())
         });
         let message = match pending {
-            Some(name) => if i18n::is_english() {
-                format!("Subscription “{}” will be deleted. This action cannot be undone.", short(&name, 40))
-            } else {
-                format!("Подписка «{}» будет удалена. Это действие нельзя отменить.", short(&name, 40))
-            },
+            Some(name) => {
+                if i18n::is_english() {
+                    format!(
+                        "Subscription “{}” will be deleted. This action cannot be undone.",
+                        short(&name, 40)
+                    )
+                } else {
+                    format!(
+                        "Подписка «{}» будет удалена. Это действие нельзя отменить.",
+                        short(&name, 40)
+                    )
+                }
+            }
             None => String::new(),
         };
         let mut delete_open = self.delete_open;
-        if delete_open {
+        {
             if let Some(choice) = glass_alert(
                 ctx,
                 Id::new("delete-alert"),
                 &mut delete_open,
                 tr("Удалить подписку?", "Delete subscription?"),
                 &message,
-                if i18n::is_english() { &["Cancel", "Delete"] } else { &["Отмена", "Удалить"] },
+                if i18n::is_english() {
+                    &["Cancel", "Delete"]
+                } else {
+                    &["Отмена", "Удалить"]
+                },
             ) {
                 if choice == 1
                     && let Some(id) = self.delete_id
@@ -1095,24 +1719,50 @@ impl App for Mecta {
 
         // Reset confirmation from Settings.
         let mut reset_open = self.reset_open;
-        if reset_open {
+        {
             if let Some(choice) = glass_alert(
                 ctx,
                 Id::new("reset-alert"),
                 &mut reset_open,
                 tr("Сбросить Mecta?", "Reset Mecta?"),
-                tr("Все подписки и настройки оформления будут удалены без возможности восстановления.", "All subscriptions and appearance settings will be permanently deleted."),
-                if i18n::is_english() { &["Cancel", "Reset"] } else { &["Отмена", "Сбросить"] },
+                tr(
+                    "Все профили, подписки и настройки будут удалены без возможности восстановления.",
+                    "All profiles, subscriptions and settings will be permanently deleted.",
+                ),
+                if i18n::is_english() {
+                    &["Cancel", "Reset"]
+                } else {
+                    &["Отмена", "Сбросить"]
+                },
             ) && choice == 1
             {
                 self.runner.stop();
                 self.runner.clear_error();
                 self.fetching.clear();
+                self.picker = Default::default();
+                self.home_picker = Default::default();
+                self.timings.forget(None);
+                self.dns_draft = None;
+                self.dns_error = None;
+                self.port_error = None;
+                self.split_error = None;
+                self.split_draft.clear();
                 self.fetch_errors.clear();
                 self.server_sheet_open = false;
                 self.profile_sheet_open = false;
                 self.resize_id = None;
-                self.pay_flash = None;
+
+                self.photos.cancel();
+                self.power_photo.clear(ctx);
+                if let Some(photo) = self.photo.take() {
+                    ctx.remove_image(photo.image);
+                }
+                self.photo_loaded_path = None;
+                self.appearance_draft.clear();
+                self.quick_link.clear();
+                self.quick_error = false;
+                self.settings_section = 0;
+                self.profile_delete = None;
                 self.state = Persisted::default();
                 // Reset returns to the first-launch tour so the next step is
                 // choosing the mode and the first profile again.
@@ -1123,9 +1773,14 @@ impl App for Mecta {
                 self.onboarding_step = 0;
                 self.onboarding_transition = None;
                 self.onboarding_exit_at = None;
+                self.onboarding_load_at = None;
                 self.onboarding_hello_at = ctx.time;
                 self.onboarding_veil_at = None;
                 self.onboarding_name.clear();
+                self.port_error = None;
+                self.dns_draft = None;
+                self.pro_mode_toggle = false;
+                motion::reset(ctx);
                 self.new_profile_name.clear();
                 self.editor = Editor::default();
                 self.delete_open = false;
@@ -1133,8 +1788,14 @@ impl App for Mecta {
                 self.photo_error = None;
                 self.port_draft = self.state.connection.port.to_string();
                 self.ensure_photo(ctx);
-                self.state.save();
-                ctx.toast(Some(Icon::Check), tr("Настройки и подписки сброшены", "Settings and subscriptions reset"));
+                self.save();
+                ctx.notify(
+                    Some(Icon::Check),
+                    tr(
+                        "Настройки и подписки сброшены",
+                        "Settings and subscriptions reset",
+                    ),
+                );
                 ctx.request_relayout();
             }
         }
@@ -1146,21 +1807,25 @@ impl App for Mecta {
         // Floating glass navigation: vertical tabs or the built-in dock.
         // In dock mode a centered pill at the top holds the profile selector
         // and background/theme controls, outside the dock itself.
-        match self.state.prefs.nav_layout {
-            NavLayout::Sidebar => shell::sidebar(ctx, self),
-            NavLayout::Dock => {
-                shell::top_bar(ctx, self);
-                let items = [
-                    (Icon::Home, tr("Главная", "Home")),
-                    (Icon::Gear, tr("Настройки", "Settings")),
-                ];
-                let center = vec2(screen.center().x, screen.max.y - 56.0);
-                if TabBar::new(&mut self.tab, &items)
-                    .show_at(ctx, Id::new("dock-tabs"), center)
-                {
-                    ctx.set(Id::new("page-appear"), Spring::new(0.0));
-                    ctx.request_relayout();
-                }
+        if self.nav_dock.value < 0.998 {
+            shell::sidebar(ctx, self);
+        }
+        if self.nav_dock.value > 0.002 {
+            shell::top_bar(ctx, self);
+            let items = [
+                (Icon::Home, tr("Главная", "Home")),
+                (Icon::Gear, tr("Настройки", "Settings")),
+            ];
+            let visible_y = screen.max.y - 56.0;
+            let hidden_y = screen.max.y + 76.0;
+            let center = vec2(
+                screen.center().x,
+                hidden_y + (visible_y - hidden_y) * self.nav_dock.value,
+            );
+            if TabBar::new(&mut self.tab, &items).show_at(ctx, Id::new("dock-tabs"), center) {
+                ctx.set(Id::new("page-appear"), Spring::new(0.0));
+                motion::reset(ctx);
+                ctx.request_relayout();
             }
         }
 
@@ -1168,7 +1833,11 @@ impl App for Mecta {
         // and lifts while the app shell settles in, so the hand-off is one
         // continuous fade instead of a cut.
         if let Some(start) = self.onboarding_veil_at {
-            let p = ((ctx.time - start) / onboarding::APP_VEIL_TIME).clamp(0.0, 1.0) as f32;
+            let p = if ctx.theme.reduce_motion {
+                1.0
+            } else {
+                ((ctx.time - start) / onboarding::APP_VEIL_TIME).clamp(0.0, 1.0) as f32
+            };
             if p >= 1.0 {
                 self.onboarding_veil_at = None;
             } else {
@@ -1195,38 +1864,63 @@ impl App for Mecta {
             }
         }
 
-        // Keep polling while a download runs, even without a window waker.
-        if !self.fetching.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(60));
-        }
+        self.dispatch_fetches(ctx);
+        self.sync_tray();
+        feedback::show(ctx, self);
     }
 
     fn file_dropped(&mut self, ctx: &mut Context, path: &Path) {
-        if path.is_file() {
-            self.adopt_photo(ctx, path.to_path_buf());
+        if pro::custom_background_allowed() {
+            self.photos
+                .request(ctx, PhotoSource::File(path.to_path_buf()), true);
+            ctx.request_repaint();
         }
+    }
+
+    fn close_requested(&mut self, ctx: &mut Context) -> bool {
+        if self.tray.is_some() && !self.quitting {
+            self.set_window_visible(ctx, false);
+            false
+        } else {
+            true
+        }
+    }
+
+    fn wake(&mut self, ctx: &mut Context) {
+        self.poll_tray(ctx);
+        self.tick_runtime(ctx);
+        self.sync_tray();
     }
 }
 
 fn main() -> Result<(), String> {
-    rustls::crypto::ring::default_provider()
+    // rustls 0.23.48 deprecated the ring provider in favour of post-quantum
+    // capable providers, but Mecta builds without aws-lc-rs to keep the
+    // dependency footprint small. Keep using ring until it is removed.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    provider
         .install_default()
         .map_err(|_| "Failed to install TLS crypto provider".to_string())?;
 
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some(runtime::HELPER_FLAG) {
-        let rest: Vec<String> = args.collect();
-        std::process::exit(runtime::run_tun_helper(&rest));
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(runtime::linux_tun::FLAG))
+    {
+        return runtime::linux_tun::run(&std::env::args().skip(2).collect::<Vec<_>>())
+            .map_err(|e| e.to_string());
     }
     ensure_linux_window_libs();
+    let mut app = Mecta::with_state(Persisted::default());
+    app.load_async();
+    app.icon = app_window_icon();
     let options = Options {
         title: "Mecta".into(),
-        size: (1080.0, 740.0),
+        size: (1240.0, 780.0),
         min_size: (640.0, 520.0),
-        icon: app_window_icon(),
+        icon: app.icon.clone(),
         ..Default::default()
     };
-    run(options, Mecta::new())
+    run(options, app)
 }
 
 /// On NixOS a minimal `nix-shell -p gcc` does not expose the runtime
@@ -1265,7 +1959,9 @@ fn ensure_linux_window_libs() {
     };
 
     let already_available = wanted.iter().all(|name| {
-        let Ok(cname) = CString::new(*name) else { return false };
+        let Ok(cname) = CString::new(*name) else {
+            return false;
+        };
         // SAFETY: dlopen with a valid NUL-terminated string; handle is closed.
         unsafe {
             let handle = libc::dlopen(cname.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
@@ -1311,7 +2007,9 @@ fn ensure_linux_window_libs() {
     if let Ok(user) = env::var("USER") {
         add_dir(
             &mut dirs,
-            PathBuf::from("/etc/profiles/per-user").join(user).join("lib"),
+            PathBuf::from("/etc/profiles/per-user")
+                .join(user)
+                .join("lib"),
         );
     }
     if let Some(home) = env::var_os("HOME") {
@@ -1323,26 +2021,25 @@ fn ensure_linux_window_libs() {
         remaining.retain(|name| !dir.join(name).exists());
     }
     let store = Path::new("/nix/store");
-    if !remaining.is_empty() && store.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(store) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                let relevant = remaining
-                    .iter()
-                    .any(|lib| name.contains(&store_token(lib)));
-                if !relevant {
-                    continue;
+    if !remaining.is_empty()
+        && store.is_dir()
+        && let Ok(entries) = std::fs::read_dir(store)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let relevant = remaining.iter().any(|lib| name.contains(&store_token(lib)));
+            if !relevant {
+                continue;
+            }
+            for sub in ["lib", "lib64"] {
+                let lib_dir = entry.path().join(sub);
+                if remaining.iter().any(|lib| lib_dir.join(lib).exists()) {
+                    add_dir(&mut dirs, lib_dir);
                 }
-                for sub in ["lib", "lib64"] {
-                    let lib_dir = entry.path().join(sub);
-                    if remaining.iter().any(|lib| lib_dir.join(lib).exists()) {
-                        add_dir(&mut dirs, lib_dir);
-                    }
-                }
-                remaining.retain(|lib| !dirs.iter().any(|dir| dir.join(lib).exists()));
-                if remaining.is_empty() {
-                    break;
-                }
+            }
+            remaining.retain(|lib| !dirs.iter().any(|dir| dir.join(lib).exists()));
+            if remaining.is_empty() {
+                break;
             }
         }
     }
@@ -1365,12 +2062,11 @@ fn ensure_linux_window_libs() {
 fn ensure_linux_window_libs() {}
 
 fn app_window_icon() -> Option<WindowIcon> {
-    let image = image::load_from_memory(include_bytes!("../logo.png")).ok()?.to_rgba8();
-    let (width, height) = image.dimensions();
+    let (width, height, rgba) = about::decode_logo().ok()?;
     Some(WindowIcon {
         width,
         height,
-        rgba: image.into_raw(),
+        rgba,
     })
 }
 

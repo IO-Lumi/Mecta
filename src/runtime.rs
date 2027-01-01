@@ -1,9 +1,9 @@
 //! Engine process supervision and the elevated TUN helper.
 
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -12,8 +12,10 @@ use crate::config;
 use crate::i18n::{self, tr};
 use crate::state::{ConnectionPrefs, Engine, Server, config_dir};
 
-/// Command-line flag that turns the binary into the elevated TUN helper.
-pub const HELPER_FLAG: &str = "--tun-helper";
+#[cfg(target_os = "linux")]
+#[path = "linux_tun.rs"]
+pub mod linux_tun;
+
 const STARTUP_GRACE: Duration = Duration::from_millis(700);
 
 /// Everything that defines one running connection.
@@ -21,8 +23,6 @@ const STARTUP_GRACE: Duration = Duration::from_millis(700);
 pub struct SessionKey {
     /// Subscription the server belongs to.
     pub sub_id: u64,
-    /// Server id inside the subscription.
-    pub server_id: u64,
     /// Server details, so edits to the same server trigger a restart.
     pub server: Server,
     /// Engine, mode and port.
@@ -30,190 +30,273 @@ pub struct SessionKey {
 }
 
 struct Session {
-    key: SessionKey,
     child: Child,
     log_path: PathBuf,
-    auth_log: Option<PathBuf>,
-    stop_path: Option<PathBuf>,
-    status_path: Option<PathBuf>,
-    heartbeat_path: Option<PathBuf>,
-    heartbeat_stop: Option<Arc<AtomicBool>>,
-    heartbeat_thread: Option<JoinHandle<()>>,
+    authorization: Option<(std::sync::mpsc::Receiver<()>, Vec<u8>)>,
     started: Instant,
     ready: bool,
     elevated: bool,
 }
 
-/// Owns the engine process and reports connection state to the UI.
+/// Only the supervisor thread owns a child. A single replaceable target keeps
+/// rapid server changes from queuing a series of obsolete restarts.
+#[derive(Default)]
+struct Shared {
+    revision: u64,
+    desired: Option<Arc<SessionKey>>,
+    status: Option<Result<(), String>>,
+    shutdown: bool,
+    waker: Option<rust_glass::Waker>,
+}
 #[derive(Default)]
 pub struct Controller {
-    session: Option<Session>,
-    resolving: Option<(SessionKey, std::sync::mpsc::Receiver<Result<Server, String>>)>,
-    failed_key: Option<SessionKey>,
+    shared: Arc<std::sync::Mutex<Shared>>,
+    worker: Option<JoinHandle<()>>,
+    current: Option<Arc<SessionKey>>,
+    ready: bool,
     last_error: Option<String>,
 }
-
 impl Controller {
-    /// True once the engine has stayed alive past its startup grace period.
     pub fn is_connected(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.ready)
+        self.ready
     }
-
-    /// True while the engine process is starting or waiting for permission.
     pub fn is_connecting(&self) -> bool {
-        self.resolving.is_some() || self.session.as_ref().is_some_and(|session| !session.ready)
+        self.current.is_some() && !self.ready
     }
-
-    /// True while the TUN helper waits for the polkit password dialog.
-    pub fn waiting_for_auth(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| !session.ready && session.elevated)
-    }
-
-    /// Last connection error, kept until the next attempt or explicit clear.
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
-
-    /// Clears the previous failure so the same settings can be retried.
     pub fn clear_error(&mut self) {
         self.last_error = None;
-        self.failed_key = None;
     }
-
-    /// Stops the running engine, if any.
     pub fn stop(&mut self) {
-        self.resolving = None;
-        if let Some(session) = self.session.take() {
-            stop_session(session);
-        }
+        self.sync(None, None);
     }
 
-    /// Brings the running engine in line with `desired`.
-    ///
-    /// Returns the synchronous start error when the engine could not be
-    /// spawned; asynchronous exits are reported later by [`Self::poll`].
-    pub fn sync(&mut self, desired: Option<SessionKey>) -> Result<(), String> {
-        if self.resolving.as_ref().is_some_and(|(key, _)| Some(key) == desired.as_ref()) {
-            return Ok(());
+    pub fn sync(
+        &mut self,
+        desired: Option<(u64, &Server, &ConnectionPrefs)>,
+        waker: Option<rust_glass::Waker>,
+    ) {
+        if match (desired, self.current.as_deref()) {
+            (None, None) => true,
+            (Some((id, s, p)), Some(old)) => {
+                old.sub_id == id && old.server == *s && old.prefs == *p
+            }
+            _ => false,
+        } {
+            return;
         }
-        self.resolving = None;
-        if let Some(session) = &self.session
-            && desired.as_ref() == Some(&session.key)
-        {
-            return Ok(());
-        }
-        if self.session.is_none()
-            && let Some(key) = &desired
-            && self.failed_key.as_ref() == Some(key)
-        {
-            return Ok(());
-        }
-        if let Some(session) = self.session.take() {
-            stop_session(session);
-        }
-        let Some(key) = desired else {
-            self.failed_key = None;
-            return Ok(());
-        };
-        if self.failed_key.as_ref() == Some(&key) {
-            return Ok(());
-        }
-        self.last_error = None;
-        self.failed_key = None;
-        // DNS can block in the operating system resolver. Discard results from
-        // superseded requests by dropping their receiver.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let server = key.server.clone();
-        thread::spawn(move || {
-            let _ = tx.send(config::resolve_server(&server));
+        self.ready = false;
+        self.current = desired.map(|(sub_id, server, prefs)| {
+            Arc::new(SessionKey {
+                sub_id,
+                server: server.clone(),
+                prefs: prefs.clone(),
+            })
         });
-        self.resolving = Some((key, rx));
-        Ok(())
+        if self.current.is_some() {
+            self.clear_error();
+        }
+        {
+            let mut shared = self.shared.lock().unwrap();
+            shared.desired = self.current.clone();
+            shared.status = None;
+            shared.waker = waker;
+            shared.revision = shared.revision.wrapping_add(1);
+        }
+        let worker = self.worker.get_or_insert_with(|| {
+            let shared = self.shared.clone();
+            thread::spawn(move || supervise(shared))
+        });
+        worker.thread().unpark();
     }
 
-
-    /// Advances process state. Returns an error once if the engine died.
     pub fn poll(&mut self) -> Option<String> {
-        if let Some((_, rx)) = &self.resolving {
-            match rx.try_recv() {
-                Ok(result) => {
-                    let (key, _) = self.resolving.take().unwrap();
-                    match result.and_then(|server| start_session(&key, &server)) {
-                        Ok(session) => self.session = Some(session),
-                        Err(err) => {
-                            self.failed_key = Some(key);
-                            self.last_error = Some(err.clone());
-                            return Some(err);
-                        }
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    let (key, _) = self.resolving.take().unwrap();
-                    let err = tr(
-                        "Не удалось определить адрес сервера",
-                        "Could not determine the server address",
-                    )
-                    .to_string();
-                    self.failed_key = Some(key);
-                    self.last_error = Some(err.clone());
-                    return Some(err);
-                }
+        self.current.as_ref()?;
+        let status = self.shared.lock().unwrap().status.take();
+        match status {
+            Some(Ok(())) => {
+                self.ready = true;
+                None
             }
-        }
-
-        let mut failure = None;
-        let mut finished_status = None;
-        {
-            let Some(session) = self.session.as_mut() else {
-                return None;
-            };
-            let exited = match session.child.try_wait() {
-                Ok(status) => status,
-                Err(_) => None,
-            };
-            if let Some(status) = exited {
-                failure = Some(summarize_failure(
-                    &session.log_path,
-                    session.auth_log.as_deref(),
-                    session.status_path.as_deref(),
-                    status.code(),
-                ));
-                finished_status = status.code();
-            } else if !session.ready {
-                if let Some(status_path) = &session.status_path {
-                    let status = fs::read_to_string(status_path).unwrap_or_default();
-                    if status.trim() == "running" {
-                        session.ready = true;
-                    }
-                } else if session.started.elapsed() >= STARTUP_GRACE {
-                    session.ready = true;
-                }
-            }
-        }
-        let _ = finished_status;
-        if let Some(message) = failure {
-            if let Some(session) = self.session.take() {
-                if let Some(flag) = &session.heartbeat_stop {
-                    flag.store(true, Ordering::SeqCst);
-                }
-                if let Some(handle) = session.heartbeat_thread {
-                    let _ = handle.join();
-                }
-                self.failed_key = Some(session.key);
+            Some(Err(message)) => {
+                self.stop();
                 self.last_error = Some(message.clone());
+                Some(message)
             }
-            return Some(message);
+            None => None,
         }
-        None
     }
 }
 
 impl Drop for Controller {
     fn drop(&mut self) {
-        self.stop();
+        if let Some(worker) = self.worker.take() {
+            self.shared.lock().unwrap().shutdown = true;
+            worker.thread().unpark();
+            if worker.join().is_err() {
+                eprintln!("mecta: engine supervisor stopped unexpectedly");
+            }
+        }
+    }
+}
+
+/// A blocked system resolver cannot hold a child process open or delay shutdown.
+/// Only one DNS call can be in flight, with one queued slot for its successor.
+fn supervise(shared: Arc<std::sync::Mutex<Shared>>) {
+    use std::sync::mpsc::{self, TryRecvError};
+    type Lookup = (Arc<SessionKey>, mpsc::SyncSender<Result<Server, String>>);
+    let (dns, requests) = mpsc::sync_channel::<Lookup>(1);
+    thread::spawn(move || {
+        while let Ok((key, tx)) = requests.recv() {
+            let _ = tx.send(config::resolve_server(&key.server));
+        }
+    });
+    let mut revision = 0;
+    let mut session: Option<Session> = None;
+    loop {
+        let changed = {
+            let s = shared.lock().unwrap();
+            if s.shutdown {
+                break;
+            }
+            if s.revision != revision {
+                revision = s.revision;
+                Some(s.desired.clone())
+            } else {
+                None
+            }
+        };
+        let current = || {
+            let s = shared.lock().unwrap();
+            !s.shutdown && s.revision == revision
+        };
+        let publish = |status| {
+            let mut s = shared.lock().unwrap();
+            if s.revision == revision && !s.shutdown {
+                s.status = Some(status);
+                let waker = s.waker.clone();
+                drop(s);
+                if let Some(w) = waker {
+                    w.wake();
+                }
+            }
+        };
+        if let Some(target) = changed {
+            if let Some(old) = session.take() {
+                stop_session(old);
+            }
+            let Some(key) = target else { continue };
+            if !current() {
+                continue;
+            }
+            let (send, recv) = mpsc::sync_channel(1);
+            if dns.try_send((key.clone(), send)).is_err() {
+                publish(Err(tr(
+                    "Служба DNS занята. Повторите попытку.",
+                    "DNS resolver busy. Please retry.",
+                )
+                .into()));
+                continue;
+            }
+            let started = Instant::now();
+            let result = loop {
+                if !current() {
+                    break None;
+                }
+                match recv.try_recv() {
+                    Ok(result) => break Some(result),
+                    Err(TryRecvError::Empty) if started.elapsed() < Duration::from_secs(12) => {
+                        thread::park_timeout(Duration::from_millis(20))
+                    }
+                    _ => {
+                        break Some(Err(tr(
+                            "Нет ответа DNS. Проверьте адрес сервера.",
+                            "DNS did not respond. Check the server address.",
+                        )
+                        .into()));
+                    }
+                }
+            };
+            let Some(result) = result else { continue };
+            if !current() {
+                continue;
+            }
+            match result.and_then(|server| start_session(&key, &server)) {
+                Ok(new) => session = Some(new),
+                Err(message) => publish(Err(message)),
+            }
+            continue;
+        }
+        let Some(active) = session.as_mut() else {
+            thread::park();
+            continue;
+        };
+        match active.child.try_wait() {
+            Ok(Some(status)) => {
+                let message = summarize_failure(
+                    &active.log_path,
+                    active.authorization.is_some(),
+                    status.code(),
+                );
+                session = None;
+                publish(Err(message));
+            }
+            Err(_) => {
+                stop_session(session.take().unwrap());
+                publish(Err(tr(
+                    "Не удалось проверить процесс движка",
+                    "Unable to check engine process",
+                )
+                .into()));
+            }
+            Ok(None) => {
+                if let Some((grant, _)) = &active.authorization {
+                    match grant.try_recv() {
+                        Ok(()) => {
+                            let (_, data) = active.authorization.take().unwrap();
+                            if !current() {
+                                continue;
+                            }
+                            if active
+                                .child
+                                .stdin
+                                .as_mut()
+                                .unwrap()
+                                .write_all(&data)
+                                .is_err()
+                            {
+                                stop_session(session.take().unwrap());
+                                publish(Err(tr(
+                                    "Не удалось передать настройки TUN",
+                                    "Could not send TUN settings",
+                                )
+                                .into()));
+                                continue;
+                            }
+                            active.started = Instant::now();
+                        }
+                        Err(TryRecvError::Empty)
+                            if active.started.elapsed() < Duration::from_secs(120) => {}
+                        _ => {
+                            let stopped = session.take().unwrap();
+                            let path = stopped.log_path.clone();
+                            stop_session(stopped);
+                            publish(Err(summarize_failure(&path, true, None)));
+                            continue;
+                        }
+                    }
+                } else if !active.ready && active.started.elapsed() >= STARTUP_GRACE {
+                    active.ready = true;
+                    publish(Ok(()));
+                }
+                thread::park_timeout(Duration::from_millis(if active.ready { 250 } else { 50 }));
+            }
+        }
+    }
+    if let Some(old) = session {
+        stop_session(old);
     }
 }
 
@@ -232,15 +315,9 @@ pub fn find_engine(engine: Engine) -> Result<PathBuf, String> {
                 return Ok(path);
             }
             return Err(if i18n::is_english() {
-                format!(
-                    "File from {env_key} not found: {}",
-                    path.display()
-                )
+                format!("File from {env_key} not found: {}", path.display())
             } else {
-                format!(
-                    "Файл из {env_key} не найден: {}",
-                    path.display()
-                )
+                format!("Файл из {env_key} не найден: {}", path.display())
             });
         }
     }
@@ -343,14 +420,13 @@ fn restrict_permissions(_path: &Path, _mode: u32) {}
 
 fn runtime_dir() -> Result<PathBuf, String> {
     let dir = config_dir().join("run");
-    fs::create_dir_all(&dir)
-        .map_err(|err| {
-            if i18n::is_english() {
-                format!("Failed to create folder {}: {err}", dir.display())
-            } else {
-                format!("Не удалось создать папку {}: {err}", dir.display())
-            }
-        })?;
+    fs::create_dir_all(&dir).map_err(|err| {
+        if i18n::is_english() {
+            format!("Failed to create folder {}: {err}", dir.display())
+        } else {
+            format!("Не удалось создать папку {}: {err}", dir.display())
+        }
+    })?;
     restrict_permissions(&dir, 0o700);
     Ok(dir)
 }
@@ -385,13 +461,9 @@ fn start_session(key: &SessionKey, resolved: &Server) -> Result<Session, String>
     }
     if let Err(port) = config::check_proxy_ports(&key.prefs) {
         return Err(if i18n::is_english() {
-            format!(
-                "Port 127.0.0.1:{port} is already in use by another application"
-            )
+            format!("Port 127.0.0.1:{port} is already in use by another application")
         } else {
-            format!(
-                "Порт 127.0.0.1:{port} уже занят другим приложением"
-            )
+            format!("Порт 127.0.0.1:{port} уже занят другим приложением")
         });
     }
     let config_json = config::generate_config(resolved, &key.prefs)?;
@@ -399,82 +471,53 @@ fn start_session(key: &SessionKey, resolved: &Server) -> Result<Session, String>
     let dir = runtime_dir()?;
     let config_path = dir.join("engine.json");
     let log_path = dir.join("engine.log");
-    let auth_log_path = dir.join("auth.log");
-    let stop_path = dir.join("tun.stop");
-    let status_path = dir.join("tun.status");
-    let heartbeat_path = dir.join("tun.heartbeat");
-
-    // Files created by a previous elevated helper are owned by root; the
-    // directory is ours, so unlinking them works and frees the names.
-    for path in [
-        &config_path,
-        &log_path,
-        &auth_log_path,
-        &stop_path,
-        &status_path,
-        &heartbeat_path,
-    ] {
+    for path in [&config_path, &log_path] {
         let _ = fs::remove_file(path);
     }
-
-    let data = serde_json::to_vec_pretty(&config_json)
-        .map_err(|err| {
-            if i18n::is_english() {
-                format!("Failed to build configuration: {err}")
-            } else {
-                format!("Не удалось собрать конфигурацию: {err}")
-            }
-        })?;
-    fs::write(&config_path, data)
-        .map_err(|err| {
-            if i18n::is_english() {
-                format!("Failed to write {}: {err}", config_path.display())
-            } else {
-                format!("Не удалось записать {}: {err}", config_path.display())
-            }
-        })?;
+    if key.prefs.mode.uses_tun() && !is_root() {
+        #[cfg(target_os = "linux")]
+        return linux_tun::start(key.prefs.engine, &bin, &config_json, &log_path);
+        #[cfg(not(target_os = "linux"))]
+        return Err(tr(
+            "Для TUN нужны права администратора",
+            "TUN requires administrator privileges",
+        )
+        .into());
+    }
+    let data = serde_json::to_vec_pretty(&config_json).map_err(|err| {
+        if i18n::is_english() {
+            format!("Failed to build configuration: {err}")
+        } else {
+            format!("Не удалось собрать конфигурацию: {err}")
+        }
+    })?;
+    fs::write(&config_path, data).map_err(|err| {
+        if i18n::is_english() {
+            format!("Failed to write {}: {err}", config_path.display())
+        } else {
+            format!("Не удалось записать {}: {err}", config_path.display())
+        }
+    })?;
     restrict_permissions(&config_path, 0o600);
 
-    let needs_elevation = key.prefs.mode.uses_tun() && !is_root();
-    if needs_elevation {
-        start_elevated(
-            key,
-            &bin,
-            &config_path,
-            &log_path,
-            &auth_log_path,
-            &stop_path,
-            &status_path,
-            &heartbeat_path,
-        )
-    } else {
-        start_direct(key, &bin, &config_path, &log_path)
-    }
+    start_direct(&bin, &config_path, &log_path)
 }
 
-fn start_direct(
-    key: &SessionKey,
-    bin: &Path,
-    config_path: &Path,
-    log_path: &Path,
-) -> Result<Session, String> {
-    let log = File::create(log_path)
-        .map_err(|err| {
-            if i18n::is_english() {
-                format!("Failed to open engine log: {err}")
-            } else {
-                format!("Не удалось открыть журнал движка: {err}")
-            }
-        })?;
-    let log_err = log
-        .try_clone()
-        .map_err(|err| {
-            if i18n::is_english() {
-                format!("Failed to open engine log: {err}")
-            } else {
-                format!("Не удалось открыть журнал движка: {err}")
-            }
-        })?;
+fn start_direct(bin: &Path, config_path: &Path, log_path: &Path) -> Result<Session, String> {
+    let log = File::create(log_path).map_err(|err| {
+        if i18n::is_english() {
+            format!("Failed to open engine log: {err}")
+        } else {
+            format!("Не удалось открыть журнал движка: {err}")
+        }
+    })?;
+    let log_err = log.try_clone().map_err(|err| {
+        if i18n::is_english() {
+            format!("Failed to open engine log: {err}")
+        } else {
+            format!("Не удалось открыть журнал движка: {err}")
+        }
+    })?;
     let child = Command::new(bin)
         .arg("run")
         .arg("-c")
@@ -492,68 +535,25 @@ fn start_direct(
             }
         })?;
     Ok(Session {
-        key: key.clone(),
         child,
         log_path: log_path.to_path_buf(),
-        auth_log: None,
-        stop_path: None,
-        status_path: None,
-        heartbeat_path: None,
-        heartbeat_stop: None,
-        heartbeat_thread: None,
+        authorization: None,
         started: Instant::now(),
         ready: false,
         elevated: false,
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_elevated(
-    _key: &SessionKey, _bin: &Path, _config: &Path, _log: &Path,
-    _auth: &Path, _stop: &Path, _status: &Path, _heartbeat: &Path,
-) -> Result<Session, String> {
-    Err(tr(
-        "Для TUN нужны права root. Автоматический привилегированный помощник отключён. Используйте режим прокси.",
-        "TUN requires root privileges. The automatic privileged helper is disabled. Use proxy mode.",
-    )
-    .into())
-}
-
-fn stop_session(session: Session) {
-    let Session {
-        child,
-        stop_path,
-        status_path,
-        heartbeat_path,
-        heartbeat_stop,
-        heartbeat_thread,
-        elevated,
-        ..
-    } = session;
-    if let Some(flag) = &heartbeat_stop {
-        flag.store(true, Ordering::SeqCst);
-    }
-    if let Some(handle) = heartbeat_thread {
-        let _ = handle.join();
-    }
-    if elevated {
-        if let Some(stop_path) = &stop_path {
-            let _ = fs::write(stop_path, b"stop\n");
+fn stop_session(mut session: Session) {
+    if session.elevated {
+        // Close the pipe first. There is no second authorization on disconnect.
+        drop(session.child.stdin.take());
+        if session.authorization.is_some() {
+            let _ = session.child.kill();
         }
-        let exited = wait_child(child, Duration::from_millis(3000));
-        if exited {
-            if let Some(stop_path) = &stop_path {
-                let _ = fs::remove_file(stop_path);
-            }
-            if let Some(status_path) = &status_path {
-                let _ = fs::remove_file(status_path);
-            }
-            if let Some(heartbeat_path) = &heartbeat_path {
-                let _ = fs::remove_file(heartbeat_path);
-            }
-        }
+        wait_child(session.child, Duration::from_secs(3));
     } else {
-        terminate_child(child);
+        terminate_child(session.child);
     }
 }
 
@@ -613,16 +613,19 @@ fn wait_child_graceful(child: &mut Child, timeout: Duration) -> bool {
     }
 }
 
-/// Legacy privileged helper is disabled.
-pub fn run_tun_helper(_args: &[String]) -> i32 {
-    eprintln!("mecta: privileged helper is disabled");
-    2
-}
-
 fn read_tail(path: &Path) -> String {
-    let bytes = fs::read(path).unwrap_or_default();
-    let start = bytes.len().saturating_sub(64 * 1024);
-    String::from_utf8_lossy(&bytes[start..]).into_owned()
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    if file.seek(SeekFrom::End(-65536)).is_err() && file.rewind().is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.take(65536).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -682,14 +685,20 @@ fn friendly_engine_error(line: &str) -> String {
     short_owned(line.trim(), 200)
 }
 
-fn summarize_failure(
-    log_path: &Path,
-    auth_path: Option<&Path>,
-    status_path: Option<&Path>,
-    exit_code: Option<i32>,
-) -> String {
+fn summarize_failure(log_path: &Path, authorizing: bool, exit_code: Option<i32>) -> String {
     let log = strip_ansi(&read_tail(log_path));
-    let auth = auth_path.map(|path| strip_ansi(&read_tail(path))).unwrap_or_default();
+    if authorizing {
+        let lower = log.to_lowercase();
+        if lower.contains("access denied")
+            || lower.contains("authentication")
+            || lower.contains("dismissed")
+            || lower.contains("not authorized")
+            || lower.contains("permission denied")
+            || log.is_empty()
+        {
+            return tr("Не удалось получить права администратора. Подтвердите запрос Polkit или проверьте агент авторизации.","Authorization cancelled or unavailable. Check your Polkit agent and approve the request.").into();
+        }
+    }
     let keywords = [
         "fatal",
         "error",
@@ -713,36 +722,13 @@ fn summarize_failure(
     }) {
         return friendly_engine_error(line);
     }
-    if let Some(line) = log.lines().rev().map(str::trim).find(|line| !line.is_empty()) {
+    if let Some(line) = log
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    {
         return friendly_engine_error(line);
-    }
-    let auth_text = auth.trim();
-    if !auth_text.is_empty() {
-        let lower = auth_text.to_ascii_lowercase();
-        if lower.contains("dismissed")
-            || lower.contains("not authorized")
-            || lower.contains("error executing command")
-        {
-            return tr(
-                "Не удалось получить права администратора (подтверждение отменено или недоступно)",
-                "Could not obtain administrator privileges (confirmation cancelled or unavailable)",
-            )
-            .into();
-        }
-        if let Some(line) = auth.lines().rev().map(str::trim).find(|line| !line.is_empty()) {
-            return short_owned(line, 180);
-        }
-    }
-    if let Some(status_path) = status_path {
-        let status = fs::read_to_string(status_path).unwrap_or_default();
-        let status = status.trim();
-        if status.starts_with("error") {
-            return if i18n::is_english() {
-                format!("Engine failed to start ({status})")
-            } else {
-                format!("Движок завершил запуск с ошибкой ({status})")
-            };
-        }
     }
     match exit_code {
         Some(code) => {
@@ -771,20 +757,20 @@ mod tests {
             "2026/12/20 09:00:00 [Info] reading config\nFailed to start: app/proxyman/inbound: failed to start proxy > operation not permitted\n",
         )
         .unwrap();
-        let message = summarize_failure(&log, None, None, Some(1));
+        let message = summarize_failure(&log, false, Some(1));
         assert_eq!(message, "Недостаточно прав для создания TUN-интерфейса");
         let _ = fs::remove_file(&log);
         let _ = fs::remove_dir(&dir);
     }
 
     #[test]
-    fn reports_pkexec_cancel() {
+    fn reports_polkit_cancel() {
         let dir = std::env::temp_dir().join(format!("mecta-runtime-auth-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let log = dir.join("engine.log");
-        let auth = dir.join("auth.log");
-        fs::write(&auth, "Error executing command as another user: Request dismissed\n").unwrap();
-        let message = summarize_failure(&log, Some(&auth), None, Some(126));
+
+        fs::write(&log, "Failed to start transient service: Access denied\n").unwrap();
+        let message = summarize_failure(&log, true, Some(1));
         assert!(message.contains("права администратора"));
         let _ = fs::remove_dir_all(&dir);
     }

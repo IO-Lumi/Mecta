@@ -1,7 +1,7 @@
 //! Home tab: connection switch, subscription list and the add/edit sheet.
 
+use crate::feedback::Notify;
 use rust_glass::accessibility::Role;
-use rust_glass::geometry::smoothstep;
 use rust_glass::prelude::*;
 use rust_glass::widgets::scroll::scroll_offset;
 
@@ -9,10 +9,12 @@ use crate::background::BackgroundInk;
 use crate::blocks;
 use crate::config;
 use crate::i18n::{self, tr};
-use crate::state::{ConnectionMode, Engine, Subscription, TileSize, derive_name};
+use crate::links::{self, Scheme};
+use crate::motion;
+use crate::state::{APP_NAME, ConnectionMode, Engine, Subscription, TileSize};
 use crate::widgets::{
-    GlassButton, TILE_HEIGHT, TileAction, country_code_prefix, draw_server_flag, fit_text,
-    server_name_without_country, server_row, subscription_tile,
+    GlassButton, TILE_HEIGHT, TileAction, fit_text, server_name_without_country, server_row,
+    subscription_tile,
 };
 use crate::{Editor, Mecta, short};
 
@@ -27,832 +29,1593 @@ pub enum EditorOutcome {
     Cancel,
 }
 
-/// Draws the Home page inside the page region.
+/// The list has its own viewport. Resizing the window never changes the
+/// selected server, the filter, or the user's preferred order.
 pub fn page(ui: &mut Ui, app: &mut Mecta) {
+    motion::begin(ui.ctx, &app.state.prefs);
     let ink = app.bg_ink();
-    let pro = app.is_pro();
+    let height = ui.available_height();
+    let home = app.state.prefs.home;
+    let gap = if app.state.prefs.effects.compact {
+        12.
+    } else {
+        16.
+    };
     ScrollArea::new()
         .id("home-scroll")
-        .insets(24.0, 28.0)
-        .fade(14.0, 26.0)
+        .insets(14., 16.)
+        .fade(8., 10.)
         .show(ui, |ui| {
-            ui.with_max_width(900.0, |ui| {
-                ui.spacing = 16.0;
+            ui.with_max_width(if home.wide { 1480. } else { 960. }, |ui| {
+                ui.spacing = gap;
                 header(ui, app, ink);
-                connection_panel(ui, app);
-                if pro {
-                    subscriptions(ui, app, ink);
+                let width = ui.available_width();
+                let stacked = width < if home.options { 780. } else { 640. };
+                let total = (height - 76. - gap).clamp(420., 800.);
+                let left = if stacked {
+                    width
+                } else if home.options {
+                    (width * 0.49).clamp(390., 636.)
                 } else {
-                    simple_subscriptions(ui, app, ink);
+                    (width * 0.34).clamp(320., 460.)
+                };
+                // The current-server card is only meaningful once a
+                // subscription exists; without one the hero uses its space.
+                let has_current = app.state.active_subscription().is_some();
+                let footer = if !has_current {
+                    0.
+                } else if stacked {
+                    86.
+                } else {
+                    (total * 0.31).clamp(116., 210.)
+                };
+                let top = if stacked {
+                    (height * 0.47).clamp(246., 320.)
+                } else if has_current {
+                    total - footer - gap
+                } else {
+                    total
+                };
+                let main = ui.allocate(vec2(width, top + gap + footer));
+                let x = main.min.x;
+                let y = main.min.y;
+                let controls = if home.options {
+                    ((left - gap) * 0.46).clamp(174., 270.)
+                } else {
+                    0.
+                };
+                let pw = if home.options {
+                    left - controls - gap
+                } else {
+                    left
+                };
+                let px = if home.power_right { x + left - pw } else { x };
+                let power_area = Rect::from_min_size(vec2(px, y), vec2(pw, top));
+                let k = motion::reveal(ui.ctx, "home-power");
+                motion::with_fade(ui, k, |ui| {
+                    connection_panel(ui, power_area.translate(vec2(0.0, motion::rise(k))), app);
+                });
+                if home.options {
+                    let cx = if home.power_right { x } else { x + pw + gap };
+                    let k = motion::reveal(ui.ctx, "home-options");
+                    motion::with_fade(ui, k, |ui| {
+                        connection_options(
+                            ui,
+                            Rect::from_min_size(vec2(cx, y), vec2(controls, top))
+                                .translate(vec2(0.0, motion::rise(k))),
+                            app,
+                        );
+                    });
+                }
+                if has_current {
+                    let k = motion::reveal(ui.ctx, "home-current");
+                    motion::with_fade(ui, k, |ui| {
+                        current(
+                            ui,
+                            Rect::from_min_size(vec2(x, y + top + gap), vec2(left, footer))
+                                .translate(vec2(0.0, motion::rise(k))),
+                            app,
+                        );
+                    });
+                }
+                let list = if stacked {
+                    ui.allocate(vec2(width, (height - 100.).max(366.)))
+                } else {
+                    Rect::from_min_size(vec2(x + left + gap, y), vec2(width - left - gap, total))
+                };
+                let k = motion::reveal(ui.ctx, "home-list");
+                let shown = list.translate(vec2(0.0, motion::rise(k)));
+                motion::with_fade(ui, k, |ui| {
+                    ui.in_rect("subscriptions", shown, |ui| {
+                        if home.cards || app.state.subscriptions.is_empty() {
+                            ScrollArea::new()
+                                .id("cards")
+                                .height(shown.height())
+                                .show(ui, |ui| subscriptions(ui, app, ink));
+                        } else {
+                            expanded(ui, shown, app);
+                        }
+                    });
+                });
+                if let Some(message) = app.runner.last_error() {
+                    ui.styled_text(
+                        message,
+                        TextStyle::new(13.5).weight(Weight::Medium).wrap(width),
+                        blocks::danger(!ink.on_light),
+                    );
                 }
             });
         });
     let offset = scroll_offset(ui, "home-scroll").y;
     app.note_scroll(ui, offset);
-    // Apple Pay style success check is drawn last, above everything on Home.
-    pay_flash(ui, app);
 }
 
-/// Large page title with the primary action at the right.
 fn header(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
-    let width = ui.available_width();
-    let rect = ui.allocate(vec2(width, 62.0));
-    let text_color = ink.primary;
-    let secondary = ink.secondary;
-    let pro = app.is_pro();
-
-    let title = ui.layout_text(tr("Главная", "Home"), &TextStyle::new(34.0).weight(Weight::Bold));
-    let subtitle = ui.layout_text(tr("Подписки и подключение", "Subscriptions and connection"), &TextStyle::new(14.5));
-    let total = title.size.y + 1.0 + subtitle.size.y;
-    let top = rect.center().y - total * 0.5;
-    {
-        let mut p = ui.painter();
-        p.text(vec2(rect.min.x, top), &title, text_color);
-        p.text(vec2(rect.min.x + 1.0, top + title.size.y + 1.0), &subtitle, secondary.fade(0.92));
-    }
-
-    let bw = if pro { 226.0 } else { 196.0 };
-    let bh = 52.0;
-    let area = Rect::from_min_size(
-        vec2(rect.max.x - bw, rect.center().y - bh * 0.5),
-        vec2(bw, bh),
+    let area = ui.allocate(vec2(ui.available_width(), 46.));
+    let k = motion::reveal(ui.ctx, "home-header");
+    let shown = area.translate(vec2(0.0, motion::rise(k)));
+    let title = ui.layout_text(
+        tr("Главная", "Home"),
+        &TextStyle::new(ui.ctx.theme.title_size).weight(Weight::Bold),
     );
-    ui.in_rect("header-add", area, |ui| {
-        ui.align = Align::End;
-        let label = if pro {
-            tr("Добавить подписку", "Add subscription")
-        } else {
-            tr("Добавить VPN", "Add VPN")
-        };
-        let resp = ui
-            .add(
-                GlassButton::new(label)
-                    .icon(Icon::Plus)
-                    .prominent()
-                    .large()
-                    .width(bw),
-            )
-            .on_hover_text(ui, tr("Новая подписка  ·  Ctrl+N", "New subscription  ·  Ctrl+N"));
-        if resp.clicked() {
-            app.open_add();
-        }
+    motion::with_fade(ui, k, |ui| {
+        ui.painter().text(
+            vec2(shown.min.x, shown.center().y - title.size.y * 0.5),
+            &title,
+            ink.primary,
+        );
     });
-}
-
-/// One glass panel for everything about the connection: the live status with
-/// the big switch on top, then the mode, engine and server choices in a quiet
-/// inset well, and a short hint about what the chosen mode exposes.
-fn connection_panel(ui: &mut Ui, app: &mut Mecta) {
-    let mut prefs = app.state.connection.clone();
-    let before = prefs.clone();
-    let mut open_picker = false;
-    let pro = app.is_pro();
-    ui.glass_panel(Material::THICK, |ui| {
-        ui.spacing = 0.0;
-        if !pro {
-            connection_status(ui, app);
-            return;
-        }
-        connection_status(ui, app);
-        ui.space(14.0);
-
-        let width = ui.available_width();
-        let pad = 8.0;
-        let row_h = 46.0;
-        let well = ui.allocate(vec2(width, pad * 2.0 + row_h * 3.0 + 2.0));
-        let fill = blocks::inset_fill(ui);
-        let stroke = blocks::inset_stroke(ui);
-        {
-            let mut p = ui.painter();
-            p.fill(well, 18.0, fill);
-            p.stroke(well, 18.0, 1.0, stroke);
-        }
-        ui.in_rect(
-            ("connection-well", prefs.mode.index()),
-            well.shrink2(vec2(pad, pad)),
-            |ui| {
-                ui.spacing = 0.0;
-                let mut mode = prefs.mode.index();
-                if segmented_row(
-                    ui,
-                    tr("Режим", "Mode"),
-                    Icon::Sliders,
-                    Color::hex(0x0A84FF),
-                    &mut mode,
-                    &ConnectionMode::localized_labels(),
-                    336.0,
-                    row_h,
-                ) {
-                    prefs.mode = ConnectionMode::from_index(mode);
+    let add = if app.is_pro() {
+        tr("Добавить подписку", "Add subscription")
+    } else {
+        tr("Добавить VPN", "Add VPN")
+    };
+    motion::with_fade(ui, k, |ui| {
+        ui.in_rect("header", shown.shrink2(vec2(0., 5.)), |ui| {
+            ui.horizontal_right(|ui| {
+                ui.spacing = 9.;
+                if ui
+                    .add(GlassButton::new(add).icon(Icon::Plus).prominent())
+                    .on_hover_text(ui, "Ctrl+N")
+                    .clicked()
+                {
+                    app.open_add();
                 }
-                inset_divider(ui);
-                let mut engine = prefs.engine.index();
-                if segmented_row(
-                    ui,
-                    tr("Движок", "Engine"),
-                    Icon::Layers,
-                    Color::hex(0x7C3AED),
-                    &mut engine,
-                    &Engine::LABELS,
-                    206.0,
-                    row_h,
-                ) {
-                    prefs.engine = Engine::from_index(engine);
-                }
-                inset_divider(ui);
-                open_picker = server_row_control(ui, app, row_h);
-            },
-        );
-
-        ui.space(12.0);
-        let secondary = ui.surface.secondary_color();
-        ui.styled_text(
-            &config::proxy_hint(&prefs),
-            TextStyle::new(12.5),
-            secondary.fade(0.9),
-        );
-        let danger = blocks::danger_color(ui);
-        if let Some(err) = app.runner.last_error() {
-            ui.styled_text(
-                &if i18n::is_english() {
-                    format!("Failed to connect: {err}")
+                let label = tr("Настроить главную", "Customize Home");
+                let button = if shown.width() > 600. {
+                    GlassButton::new(tr("Настроить", "Customize")).icon(Icon::Sliders)
                 } else {
-                    format!("Не удалось подключиться: {err}")
-                },
-                TextStyle::new(12.5).weight(Weight::Medium),
-                danger,
-            );
-        } else if app.runner.waiting_for_auth() {
-            ui.styled_text(
-                tr(
-                    "Ожидание подтверждения прав администратора в системном окне…",
-                    "Waiting for administrator approval in the system window…",
-                ),
-                TextStyle::new(12.5).weight(Weight::Medium),
-                secondary,
-            );
-        } else if app.runner.is_connecting() {
-            ui.styled_text(
-                tr("Движок запускается…", "Starting the engine…"),
-                TextStyle::new(12.5).weight(Weight::Medium),
-                secondary,
-            );
-        }
+                    GlassButton::icon_only(Icon::Sliders)
+                };
+                let edit = ui.add(button).on_hover_text(ui, label);
+                ui.ctx.access_label(edit.id, label);
+                if edit.clicked() {
+                    app.customize_open = true;
+                    ui.ctx.request_relayout();
+                }
+            })
+        });
     });
-    if prefs != before {
-        app.state.connection = prefs;
-        app.state.save();
-        ui.ctx.request_relayout();
-    }
-    if open_picker {
-        app.server_sheet_open = true;
-        ui.ctx.request_relayout();
-    }
 }
 
-/// Status disc, headline, current profile and the big switch.
-fn connection_status(ui: &mut Ui, app: &mut Mecta) {
-    let accent = ui.ctx.theme.accent;
-    let width = ui.available_width();
-    let rect = ui.allocate(vec2(width, 82.0));
-    let has_any = !app.state.subscriptions.is_empty();
-    let active_sub = app.state.active_subscription();
-    let active_id = active_sub.map(|s| s.id);
-    let active_name = active_sub.map(|s| s.name.clone());
-    let server_name = active_sub
-        .and_then(|s| s.selected_server_name())
-        .map(|name| server_name_without_country(name).to_string());
-    let has_server = server_name.is_some();
-    let fetching_active = active_id.is_some_and(|id| app.fetching.contains_key(&id));
-    let fetch_error_active = active_id.is_some_and(|id| app.fetch_errors.contains_key(&id));
-    let enabled = app.state.enabled;
-    let on = enabled && has_any && has_server;
-    let connected = app.runner.is_connected();
-    let connecting = app.runner.is_connecting();
-    let waiting = app.runner.waiting_for_auth();
-    let last_error = app.runner.last_error().map(str::to_string);
-    let engine = app.state.connection.engine;
-    let mode = app.state.connection.mode;
-
-    let dark = ui.surface.darkness() > 0.5;
-    let text_color = ui.surface.text_color();
-    let secondary = ui.surface.secondary_color();
-
-    // Icon disc: green with a glow while the connection is on, accent
-    // colored when it is ready to turn on, and quiet when empty.
-    let disc = 62.0;
-    let bubble = Rect::from_center_size(
-        vec2(rect.min.x + disc * 0.5, rect.center().y),
-        Vec2::splat(disc),
-    );
+/// A single, stable hit target. Its lens and reflection may move independently
+/// without changing pointer capture or the keyboard focus rectangle.
+fn power(ui: &mut Ui, area: Rect, app: &Mecta, ready: bool, busy: bool, live: bool) -> bool {
+    use std::f32::consts::TAU;
+    let id = ui.make_id("power");
+    let r = ui.interact(id, area, Sense::Click);
+    let enabled = !busy || app.state.enabled;
+    if let Some(node) = ui.access(id, if ready { Role::Switch } else { Role::Button }, area) {
+        if ready {
+            node.label(tr("Подключение", "Connection"))
+                .toggled(app.state.enabled);
+        } else if busy {
+            node.label(tr("Загрузка серверов", "Loading servers"));
+        } else if app.state.active.is_some() {
+            node.label(tr("Повторить загрузку", "Retry download"));
+        } else {
+            node.label(tr("Добавить подписку", "Add subscription"));
+        }
+        node.disabled = !enabled;
+    }
+    if enabled {
+        ui.ctx.focusable(id);
+    }
+    if r.hovered && enabled {
+        ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+    }
+    let fx = &app.state.prefs.effects;
+    let press = ui
+        .ctx
+        .animate_bool(id.with("press"), r.held && enabled, fx.spring());
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("hover"), r.hovered && enabled, Tuning::SNAP);
+    let active = ui
+        .ctx
+        .animate_bool(id.with("live"), live, Tuning::SMOOTH)
+        .clamp(0.0, 1.0);
+    let center = area.center();
+    let radius = area.width() * 0.5;
+    // The spring swells the button when pressed and settles with a soft bounce;
+    // reduced motion snaps straight to the held size.
+    let k = 1.0 - 0.09 * press + 0.035 * hover;
+    let size = radius * k;
+    let button = Rect::from_center_size(center, Vec2::splat(size * 2.0));
+    let color = ui
+        .ctx
+        .theme
+        .fill(ui.ctx.theme.accent.lerp(Color::hex(0x04ac84), active));
+    let mut mat = ui.ctx.theme.regular;
+    mat.tint = Some(color.alpha(0.52 + active * 0.18));
+    mat.magnify = 1.09 + 0.06 * hover;
+    mat.depth = 15.0;
+    mat.shadow *= 1.3;
+    let mut glass = Glass::new(button, Corner::Capsule, mat);
+    ui.ctx.prepare_glass(id.with("lens"), &mut glass, false);
+    let light = r.pointer.unwrap_or(center);
+    glass.glow = Some((
+        light,
+        ((hover * 0.38 + press * 0.48) * fx.highlights).clamp(0.0, 1.0),
+    ));
+    let angle = if busy && !ui.ctx.theme.reduce_motion {
+        ui.ctx.request_repaint();
+        (ui.ctx.time as f32 * 4.4) % TAU
+    } else {
+        -TAU * 0.25
+    };
+    let home = app.state.prefs.home;
+    let ink = if home.style == 4 && home.clear_lens {
+        app.bg_ink().primary
+    } else {
+        Color::WHITE
+    };
     let mut p = ui.painter();
-    let bare = !has_any && !app.is_pro();
-    if bare {
-        let fill = if dark { accent.alpha(0.22) } else { accent.alpha(0.14) };
-        p.shadow(
-            bubble.translate(vec2(0.0, 5.0)),
-            Corner::Capsule,
-            14.0,
-            accent.alpha(0.26),
-        );
-        p.fill(bubble, Corner::Capsule, fill);
-        p.stroke(bubble, Corner::Capsule, 1.0, accent.alpha(0.45));
-        p.icon(bubble.center(), 30.0, Icon::Link, accent);
-    } else if !has_any {
-        let fill = if dark { Color::white(0.10) } else { Color::black(0.07) };
-        p.fill(bubble, Corner::Capsule, fill);
+    if !home.clear_lens {
+        p.fill(button.expand(10.0), Corner::Capsule, Color::black(0.15));
         p.stroke(
-            bubble,
+            button.expand(10.0),
             Corner::Capsule,
             1.0,
-            if dark { Color::white(0.14) } else { Color::black(0.07) },
+            Color::white(0.48),
         );
-        p.icon(bubble.center(), 30.0, Icon::Flash, secondary.fade(0.8));
-    } else if on {
-        p.shadow(
-            bubble.translate(vec2(0.0, 5.0)),
+        p.stroke(
+            button.expand(17.0),
             Corner::Capsule,
-            15.0,
-            Color::hex(0x22C55E).alpha(0.5),
+            1.0,
+            Color::white(0.23 + hover * 0.14),
         );
+        p.glass(&glass);
         p.gradient(
-            bubble,
+            button,
             Corner::Capsule,
-            Color::hex(0x5BE584),
-            Color::hex(0x16A34A),
-            vec2(0.3, 1.0),
+            Color::white(0.16),
+            Color::black(0.24),
+            vec2(0.18, 1.0),
         );
-        p.stroke(bubble, Corner::Capsule, 1.0, Color::white(0.32));
-        p.icon(bubble.center(), 30.0, Icon::Flash, Color::WHITE);
+        p.stroke(button.shrink(1.0), Corner::Capsule, 1.2, Color::white(0.55));
     } else {
-        p.shadow(
-            bubble.translate(vec2(0.0, 5.0)),
-            Corner::Capsule,
-            14.0,
-            accent.alpha(0.32),
-        );
-        p.gradient(
-            bubble,
-            Corner::Capsule,
-            accent.lerp(Color::WHITE, 0.24),
-            accent.lerp(Color::BLACK, 0.08),
-            vec2(0.3, 1.0),
-        );
-        p.stroke(bubble, Corner::Capsule, 1.0, Color::white(0.28));
-        p.icon(bubble.center(), 30.0, Icon::Flash, Color::WHITE);
+        p.stroke(button, Corner::Capsule, 2., ink.fade(0.65 + 0.32 * hover));
+        if live {
+            p.stroke(button.expand(7.), Corner::Capsule, 2., Color::hex(0x36dca8));
+        }
     }
-    drop(p);
-
-    let (status, subtitle) = if !has_any {
-        if app.is_pro() {
-            (
-                tr("Нет подписки", "No subscription"),
-                tr(
-                    "Добавьте ссылку на подписку или конфигурацию",
-                    "Add a subscription link or configuration",
-                )
-                .to_string(),
-            )
-        } else {
-            (
-                tr("Добро пожаловать", "Welcome"),
-                tr(
-                    "Вставьте ссылку на подписку ниже — и можно подключаться",
-                    "Paste a subscription link below and you are ready to connect",
-                )
-                .to_string(),
-            )
-        }
-    } else if enabled {
-        if connected {
-            (
-                tr("Движок запущен", "Engine running"),
-                format!(
-                    "«{}» · {} · {}",
-                    short(active_name.as_deref().unwrap_or_default(), 22),
-                    engine.label(),
-                    mode.label()
-                ),
-            )
-        } else if waiting {
-            (
-                tr("Ожидание прав", "Waiting for permissions"),
-                tr(
-                    "Подтвердите запрос администратора в системном окне",
-                    "Confirm the administrator request in the system window",
-                )
-                .to_string(),
-            )
-        } else if connecting {
-            (
-                tr("Подключение…", "Connecting…"),
-                format!("{} · {}", engine.label(), mode.label()),
-            )
-        } else if !has_server {
-            (
-                tr("Нет сервера", "No server"),
-                if fetching_active {
-                    tr(
-                        "Подписка загружается — подождите",
-                        "Subscription is loading — please wait",
-                    )
-                    .to_string()
-                } else if fetch_error_active {
-                    tr(
-                        "Не удалось загрузить серверы подписки",
-                        "Failed to load subscription servers",
-                    )
-                    .to_string()
-                } else {
-                    tr(
-                        "Обновите подписку и выберите сервер",
-                        "Refresh the subscription and choose a server",
-                    )
-                    .to_string()
-                },
-            )
-        } else {
-            (
-                tr("Подключение…", "Connecting…"),
-                format!("{} · {}", engine.label(), mode.label()),
-            )
-        }
-    } else if let Some(err) = &last_error {
-        (tr("Ошибка подключения", "Connection error"), short(err, 90))
+    if busy {
+        p.arc(
+            center,
+            size + 10.0,
+            3.2,
+            angle,
+            4.4,
+            Color::white(0.02),
+            ink,
+        );
+    }
+    let glyph = size * 0.42;
+    if ready || busy {
+        p.arc(
+            center + vec2(0.0, 1.5),
+            glyph,
+            size * 0.085,
+            -0.155 * TAU,
+            0.81 * TAU,
+            ink,
+            ink,
+        );
+        p.line(
+            center - vec2(0.0, glyph * 1.16),
+            center + vec2(0.0, 0.5),
+            size * 0.085,
+            ink,
+        );
     } else {
-        (
-            tr("Отключено", "Disconnected"),
-            if i18n::is_english() {
-                format!(
-                    "Active subscription — “{}”",
-                    short(active_name.as_deref().unwrap_or_default(), 26)
-                )
+        p.icon(
+            center,
+            glyph * 2.8,
+            if app.state.active.is_some() {
+                Icon::Download
             } else {
-                format!(
-                    "Активная подписка — «{}»",
-                    short(active_name.as_deref().unwrap_or_default(), 26)
-                )
+                Icon::Plus
             },
-        )
+            ink,
+        );
+    }
+    ui.focus_ring(id, button.expand(6.0), Corner::Capsule);
+    enabled && r.clicked()
+}
+
+fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
+    let fx = &app.state.prefs.effects;
+    let home = app.state.prefs.home;
+    let rad = fx.radius;
+    let active = app.state.active_subscription();
+    let ready = active
+        .and_then(|s| s.selected_server())
+        .is_some_and(|s| s.is_valid());
+    let loading = active.is_some_and(|s| app.fetching.contains_key(&s.id)) && !ready;
+    let live = app.state.enabled && app.runner.is_connected();
+    let starting = app.state.enabled && !live;
+    let error = app.runner.last_error().is_some()
+        || !ready && active.is_some_and(|s| app.fetch_errors.contains_key(&s.id));
+    let status = if live {
+        tr("Движок запущен", "Engine running")
+    } else if starting && app.state.connection.mode.uses_tun() {
+        tr("Запуск TUN…", "Starting TUN…")
+    } else if starting {
+        tr("Подключение…", "Connecting…")
+    } else if loading {
+        tr("Загрузка…", "Loading…")
+    } else if error {
+        tr("Ошибка", "Error")
+    } else if !ready {
+        tr("Нет серверов", "No servers")
+    } else {
+        tr("Отключено", "Disconnected")
     };
-    let text_x = rect.min.x + disc + 18.0;
-    let scale = 1.35;
-    let toggle_w = 60.0 * scale;
-    let max_text = (rect.max.x - toggle_w - 24.0 - text_x).max(80.0);
-    let title = ui.layout_text(status, &TextStyle::new(24.0).weight(Weight::Bold));
-    let subtitle_l = fit_text(ui, &subtitle, &TextStyle::new(13.5), max_text);
-    let gap = 4.0;
-    let total = title.size.y + gap + subtitle_l.size.y;
-    let top = rect.center().y - total * 0.5;
+    let action = if app.state.enabled {
+        tr("Отключить", "Disconnect")
+    } else if ready {
+        tr("Подключить", "Connect")
+    } else if loading {
+        tr("Загрузка…", "Loading…")
+    } else if active.is_some() {
+        tr("Обновить", "Refresh")
+    } else {
+        tr("Добавить VPN", "Add VPN")
+    };
+    let ink = if home.style == 4 {
+        app.bg_ink().primary
+    } else {
+        Color::WHITE
+    };
+    let accent_fill = ui.ctx.theme.fill(ui.ctx.theme.accent);
+    let dot = if live {
+        Color::hex(0x52edbb)
+    } else if error {
+        Color::hex(0xff846b)
+    } else if starting || loading {
+        Color::hex(0xffca71)
+    } else {
+        ink.fade(0.7)
+    };
+    let image = match home.style {
+        0 => app.aurora.map(|id| (id, rect(0., 0., 1., 1.))),
+        2 => app.horizon.map(|id| (id, rect(0.42, 0., 0.36, 1.))),
+        3 => app.power_photo.image.as_ref().map(|p| {
+            (
+                p.image,
+                crate::background::cover_uv(p.width, p.height, hero),
+            )
+        }),
+        _ => None,
+    };
+    let compact = hero.height() < 310.;
+    let y = if compact { 26. } else { hero.height() * 0.115 };
+    let state = fit_text(
+        ui,
+        status,
+        &TextStyle::new(fx.text_size).weight(Weight::Semibold),
+        hero.width() - 40.,
+    );
+    let label = fit_text(
+        ui,
+        action,
+        &TextStyle::new(if compact { 17. } else { 20. }).weight(Weight::Bold),
+        hero.width() - 18.,
+    );
+    let elapsed = app
+        .running_since
+        .filter(|_| live)
+        .map(|start| (ui.ctx.time - start).max(0.) as u64)
+        .unwrap_or_default();
+    let time = format!(
+        "{:02}:{:02}:{:02}",
+        elapsed / 3600,
+        elapsed / 60 % 60,
+        elapsed % 60
+    );
+    let timer = ui.layout_text(&time, &TextStyle::new(14.).weight(Weight::Medium));
+    let caption = hero.max.y - y - if home.timer { 11. } else { 0. };
+    let center = vec2(hero.center().x, (hero.min.y + y + caption) * 0.5);
+    let diameter = home
+        .power_size
+        .min(hero.width() - 56.)
+        .min(caption - hero.min.y - y - 76.)
+        .max(84.);
+    let id = ui.make_id("connection-status");
+    if let Some(node) = ui.access(id, Role::Label, hero) {
+        node.label(status);
+    }
     {
         let mut p = ui.painter();
-        p.text(vec2(text_x, top), &title, text_color);
+        if home.style != 4 {
+            if fx.shadows > 0. {
+                p.shadow(
+                    hero.translate(vec2(0., 6.)),
+                    rad,
+                    20.,
+                    Color::black(fx.shadows * 0.22),
+                );
+            }
+            if let Some((id, uv)) = image {
+                p.image(hero, rad, id, uv, Color::WHITE);
+                if home.style >= 2 {
+                    p.fill(hero, rad, Color::black(0.43));
+                }
+            } else {
+                p.gradient(
+                    hero,
+                    rad,
+                    Color::hex(0x101932),
+                    accent_fill.lerp(Color::hex(0x12223b), 0.46),
+                    vec2(0.5, 1.),
+                );
+            }
+            p.stroke(hero.shrink(0.5), rad, 1., Color::white(0.22));
+        }
+        let sx = hero.center().x - state.size.x * 0.5 + 8.;
+        p.fill(
+            Rect::from_center_size(vec2(sx - 13., hero.min.y + y), Vec2::splat(8.)),
+            Corner::Capsule,
+            dot,
+        );
+        p.text(vec2(sx, hero.min.y + y - state.size.y * 0.5), &state, ink);
         p.text(
-            vec2(text_x, top + title.size.y + gap),
-            &subtitle_l,
+            vec2(center.x - label.size.x * 0.5, caption - label.size.y * 0.5),
+            &label,
+            ink,
+        );
+        if home.timer {
+            p.text(
+                vec2(
+                    center.x - timer.size.x * 0.5,
+                    caption + 23. - timer.size.y * 0.5,
+                ),
+                &timer,
+                ink.fade(0.78),
+            );
+        }
+    }
+    if power(
+        ui,
+        Rect::from_center_size(center, Vec2::splat(diameter)),
+        app,
+        ready,
+        starting || loading,
+        live,
+    ) {
+        if ready || app.state.enabled {
+            app.runner.clear_error();
+            app.state.enabled = !app.state.enabled;
+            app.save();
+        } else if let Some(sub) = active {
+            app.start_fetch(ui.ctx, sub.id);
+        } else {
+            app.open_add();
+        }
+        ui.ctx.request_relayout();
+    }
+}
+
+fn connection_options(ui: &mut Ui, area: Rect, app: &mut Mecta) {
+    let fx = &app.state.prefs.effects;
+    let surface = ui.glass(
+        ui.make_id("options"),
+        area,
+        fx.radius,
+        ui.ctx.theme.thick,
+        false,
+    );
+    let fg = surface.text_color();
+    let secondary = surface.secondary_color();
+    let accent = ui.ctx.theme.accent;
+    let accent_fill = ui.ctx.theme.fill(accent);
+    let mut mode = app.state.connection.mode.index();
+    let mut engine = app.state.connection.engine.index();
+    let inner = area.shrink2(vec2(11., 12.));
+    let advanced = app.is_pro() && inner.height() >= 315.;
+    let row = (inner.height() - 58. - if advanced { 46. } else { 0. }) / 5.;
+    let mut y = inner.min.y;
+    for (group, (title, choices, value, icons)) in [
+        (
+            tr("Движок", "Engine"),
+            &Engine::LABELS[..],
+            &mut engine,
+            [Icon::Layers, Icon::Flash, Icon::Gear],
+        ),
+        (
+            tr("Режим", "Mode"),
+            &ConnectionMode::localized_labels()[..],
+            &mut mode,
+            [Icon::Grid, Icon::Window, Icon::Link],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let heading = ui.layout_text(title, &TextStyle::new(13.).weight(Weight::Semibold));
+        ui.painter().text(
+            vec2(inner.min.x + 9., y + 11. - heading.size.y * 0.5),
+            &heading,
             secondary,
         );
-    }
-
-    // The switch itself, drawn above the panel content.
-    let tsize = vec2(toggle_w, 27.0 * scale + 4.0);
-    let trect = Rect::from_center_size(
-        vec2(rect.max.x - tsize.x * 0.5, rect.center().y),
-        tsize,
-    );
-    let mut want = on;
-    let resp = ui.in_rect("hero-toggle", trect, |ui| {
-        let r = ui.add(Toggle::new(&mut want).tint(Color::GREEN).scale(scale));
-        ui.ctx.access_label(r.id, tr("Подключение", "Connection"));
-        r
-    });
-    if resp.changed() {
-        if want {
-            if !has_any {
-                ui.ctx.toast(
-                    Some(Icon::Warning),
-                    tr("Сначала добавьте подписку", "Add a subscription first"),
-                );
-            } else if !has_server {
-                let message = if fetching_active {
-                    tr(
-                        "Подписка ещё загружается — подождите",
-                        "Subscription is still loading — please wait",
-                    )
-                } else if fetch_error_active {
-                    tr(
-                        "Не удалось загрузить серверы — обновите подписку",
-                        "Failed to load servers — refresh the subscription",
-                    )
-                } else {
-                    tr(
-                        "В подписке нет серверов — обновите её",
-                        "No servers in the subscription — refresh it",
-                    )
-                };
-                ui.ctx.toast(Some(Icon::Warning), message);
-            } else {
-                // A failed attempt is forgotten, so the same settings can
-                // be tried again right away.
-                app.runner.clear_error();
-                app.state.enabled = true;
-                app.state.save();
-                let label = server_name.as_deref().unwrap_or_default();
-                ui.ctx.toast(
-                    Some(Icon::Check),
-                    if i18n::is_english() {
-                        format!("Connection enabled · {}", short(label, 26))
-                    } else {
-                        format!("Подключение включено · {}", short(label, 26))
-                    },
-                );
-                ui.ctx.request_relayout();
+        y += 25.;
+        for (index, label) in choices.iter().enumerate() {
+            let r = Rect::from_min_size(vec2(inner.min.x, y + 2.), vec2(inner.width(), row - 4.));
+            let id = ui.make_id(("connection-option", group, index));
+            let selected = *value == index;
+            let response = ui.interact(id, r, Sense::Click);
+            ui.ctx.focusable(id);
+            if let Some(node) = ui.access(id, Role::Tab, r) {
+                node.label(*label).selected(selected);
             }
-        } else {
-            app.runner.clear_error();
-            app.state.enabled = false;
-            app.state.save();
-            ui.ctx.toast(None, tr("Подключение выключено", "Connection disabled"));
+            if response.hovered {
+                ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+            }
+            let amount = ui
+                .ctx
+                .animate_bool(id.with("selection"), selected, fx.spring())
+                .clamp(0., 1.);
+            let narrow = r.width() < 164.;
+            let left = if narrow { 9. } else { 37. };
+            let name = fit_text(
+                ui,
+                label,
+                &TextStyle::new(fx.text_size.min(if narrow { 13. } else { 16. }))
+                    .weight(Weight::Semibold),
+                r.width() - left - 27.,
+            );
+            let radius = (fx.radius * 0.58).min(r.height() * 0.5);
+            let mut p = ui.painter();
+            p.fill(
+                r,
+                radius,
+                fg.fade(if response.hovered { 0.10 } else { 0.038 }),
+            );
+            if amount > 0. {
+                p.fill(r, radius, accent_fill.alpha(amount * 0.24));
+                p.stroke(r.shrink(0.5), radius, 1., accent.alpha(amount * 0.65));
+            }
+            if !narrow {
+                p.icon(
+                    vec2(r.min.x + 19., r.center().y),
+                    17.,
+                    icons[index],
+                    if selected { fg } else { secondary },
+                );
+            }
+            if selected {
+                p.icon(vec2(r.max.x - 16., r.center().y), 15., Icon::Check, fg);
+            }
+            p.text(
+                vec2(r.min.x + left, r.center().y - name.size.y * 0.5),
+                &name,
+                fg.fade(if selected { 1. } else { 0.84 }),
+            );
+            ui.focus_ring(id, r, radius);
+            if response.clicked() {
+                *value = index;
+            }
+            y += row;
+        }
+        y += 8.;
+    }
+    if advanced {
+        let r = Rect::from_min_size(
+            vec2(inner.min.x, inner.max.y - 36.),
+            vec2(inner.width(), 36.),
+        );
+        let more = ui.in_rect("network-options", r, |ui| {
+            ui.surface = surface;
+            ui.add(
+                GlassButton::new(tr("DNS и порт", "DNS and port"))
+                    .icon(Icon::Sliders)
+                    .width(r.width()),
+            )
+        });
+        if more.clicked() {
+            app.settings_section = 3;
+            app.tab = 1;
+            rust_glass::widgets::scroll::set_scroll_offset(ui, "settings-scroll", Vec2::ZERO);
             ui.ctx.request_relayout();
         }
     }
-}
-
-/// Hairline between two rows of the inset well, starting after the icons.
-fn inset_divider(ui: &mut Ui) {
-    let w = ui.available_width();
-    let r = ui.allocate(vec2(w, 1.0));
-    let c = blocks::inset_stroke(ui);
-    let line = Rect::from_min_size(
-        vec2(r.min.x + 42.0, r.min.y),
-        vec2((w - 42.0).max(0.0), 1.0),
-    );
-    ui.painter().fill(line, Corner::Capsule, c);
-}
-
-/// A row inside the well: colored icon badge, label and a segmented control
-/// at the right. Returns `true` when another segment was picked.
-#[allow(clippy::too_many_arguments)]
-fn segmented_row(
-    ui: &mut Ui,
-    title: &str,
-    icon: Icon,
-    icon_color: Color,
-    selected: &mut usize,
-    labels: &[&str],
-    ctl_max: f32,
-    row_h: f32,
-) -> bool {
-    let w = ui.available_width();
-    let r = ui.allocate(vec2(w, row_h));
-    let style = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Medium);
-    let l = ui.layout_text(title, &style);
-    let c = ui.surface.text_color();
-    {
-        let mut p = ui.painter();
-        let b = Rect::from_center_size(vec2(r.min.x + 16.0, r.center().y), Vec2::splat(28.0));
-        p.gradient(
-            b,
-            8.0,
-            icon_color.lerp(Color::WHITE, 0.14),
-            icon_color,
-            vec2(0.0, 1.0),
-        );
-        p.icon(b.center(), 17.0, icon, Color::WHITE);
-        p.text(
-            vec2(r.min.x + 42.0, r.center().y - l.size.y * 0.5),
-            &l,
-            c,
-        );
+    if mode != app.state.connection.mode.index() || engine != app.state.connection.engine.index() {
+        app.state.connection.mode = ConnectionMode::from_index(mode);
+        app.state.connection.engine = Engine::from_index(engine);
+        app.runner.clear_error();
+        app.save();
+        ui.ctx.request_relayout();
     }
-    let id = ui.next_id();
-    if let Some(n) = ui.access(id, Role::Label, r) {
-        n.label(title);
-    }
-    let room = (w - 42.0 - l.size.x - 16.0).max(140.0);
-    let ctl_w = ctl_max.min(room);
-    let ctl = Rect::from_min_size(
-        vec2(r.max.x - ctl_w, r.center().y - 17.0),
-        vec2(ctl_w, 34.0),
-    );
-    let resp = ui.in_rect(id.with("control"), ctl, |ui| {
-        ui.add(Segmented::new(selected, labels).width(ctl_w))
-    });
-    resp.changed()
 }
 
-/// The active server with its address and a button that opens the picker.
-/// Returns `true` when the picker button was clicked.
-fn server_row_control(ui: &mut Ui, app: &Mecta, row_h: f32) -> bool {
-    let w = ui.available_width();
-    let row = ui.allocate(vec2(w, row_h));
-    let active_sub = app.state.active_subscription();
-    let selected_code = active_sub
-        .and_then(|sub| sub.selected_server())
-        .and_then(|server| country_code_prefix(&server.name));
-    let selected = active_sub.map(|sub| {
-        (
-            sub.selected_server().map(|server| {
-                (
-                    server_name_without_country(&server.name).to_string(),
-                    format!("{} · {}", server.kind.label(), server.address()),
-                )
-            }),
-            sub.name.clone(),
-        )
-    });
-    let button_w = 154.0;
-    let tx = row.min.x + 42.0;
-    let flag_shift = if selected_code.is_some() { 28.0 } else { 0.0 };
-    let text_tx = tx + flag_shift;
-    let max_text = (row.max.x - button_w - 14.0 - text_tx).max(80.0);
-    let (line1, line2) = match &selected {
-        Some((Some((name, info)), sub_name)) => (
-            name.clone(),
-            format!("{info} · «{}»", short(sub_name, 24)),
-        ),
-        Some((None, sub_name)) => (
-            tr("Сервер не выбран", "No server selected").to_string(),
-            if i18n::is_english() {
-                format!(
-                    "No servers in the “{}” subscription yet",
-                    short(sub_name, 24)
-                )
-            } else {
-                format!("В подписке «{}» пока нет серверов", short(sub_name, 24))
-            },
-        ),
-        None => (
-            tr("Сервер не выбран", "No server selected").to_string(),
-            tr("Сначала добавьте подписку", "Add a subscription first").to_string(),
-        ),
+fn current(ui: &mut Ui, area: Rect, app: &mut Mecta) {
+    let prefs = &app.state.prefs;
+    let fx = &prefs.effects;
+    let sub = app.state.active_subscription();
+    let server = sub.and_then(|s| s.selected_server());
+    let title = if let Some(s) = server {
+        server_name_without_country(&s.name).to_string()
+    } else if let Some(sub) = sub {
+        sub.name.clone()
+    } else {
+        APP_NAME.to_string()
     };
-    let line1_l = fit_text(
-        ui,
-        &line1,
-        &TextStyle::new(14.0).weight(Weight::Semibold),
-        max_text,
+    let id = ui.make_id("current-server");
+    let card = ui.interact(id, area, Sense::Click);
+    if card.hovered {
+        ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+    }
+    ui.ctx.focusable(id);
+    if let Some(node) = ui.access(id, Role::Button, area) {
+        node.label(tr("Текущий сервер", "Current server"))
+            .value(title.clone());
+    }
+    let surface = ui.glass(
+        ui.make_id("selected"),
+        area,
+        fx.radius,
+        ui.ctx.theme.thick,
+        false,
     );
-    let line2_l = fit_text(ui, &line2, &TextStyle::new(12.0), max_text);
-    let text_color = ui.surface.text_color();
-    let secondary = ui.surface.secondary_color();
-    {
-        let mut p = ui.painter();
-        let b = Rect::from_center_size(vec2(row.min.x + 16.0, row.center().y), Vec2::splat(28.0));
-        let icon_color = Color::hex(0x16A34A);
-        p.gradient(
-            b,
-            8.0,
-            icon_color.lerp(Color::WHITE, 0.14),
-            icon_color,
-            vec2(0.0, 1.0),
-        );
-        p.icon(b.center(), 17.0, Icon::ChevronsUpDown, Color::WHITE);
-        let total = line1_l.size.y + 3.0 + line2_l.size.y;
-        let top = row.center().y - total * 0.5;
-        if let Some(code) = selected_code.as_deref() {
-            draw_server_flag(
-                &mut p,
-                code,
-                Rect::from_center_size(vec2(tx + 11.0, top + line1_l.size.y * 0.5), vec2(22.0, 14.0)),
-            );
+    let inner = area.shrink2(vec2(17., 12.));
+    let name = fit_text(
+        ui,
+        &title,
+        &TextStyle::new(if area.height() > 135. { 23. } else { 17. }).weight(Weight::Bold),
+        inner.width(),
+    );
+    let info = if let (Some(s), Some(sub)) = (server, sub) {
+        let mut info = sub.name.clone();
+        if prefs.home.protocol {
+            info.push_str(&format!("  ·  {}", s.kind.label()));
         }
-        p.text(vec2(text_tx, top), &line1_l, text_color);
+        if fx.show_details {
+            info.push_str(&format!("  ·  {}", s.address()));
+        }
+        info
+    } else if let Some(sub) = sub {
+        if sub.servers.is_empty() {
+            tr(
+                "Серверы не загружены — нажмите «Обновить»",
+                "Servers not loaded — press “Refresh”",
+            )
+            .to_owned()
+        } else if i18n::is_english() {
+            format!("Servers: {}", sub.servers.len())
+        } else {
+            format!("Серверов: {}", sub.servers.len())
+        }
+    } else {
+        tr(
+            "Добавьте ссылку на подписку или конфигурацию",
+            "Add a subscription or configuration link",
+        )
+        .to_owned()
+    };
+    let detail = fit_text(ui, &info, &TextStyle::new(13.), inner.width());
+    let fg = surface.text_color();
+    let secondary = surface.secondary_color();
+    let compact = area.height() < 105.;
+    let top = inner.min.y + if area.height() > 155. { 6. } else { 0. };
+    if card.hovered {
+        ui.painter()
+            .stroke(area.shrink(0.75), fx.radius, 1.0, fg.alpha(0.24));
+    }
+    let mut p = ui.painter();
+    p.text(vec2(inner.min.x, top), &name, fg);
+    if !compact {
         p.text(
-            vec2(text_tx, top + line1_l.size.y + 3.0),
-            &line2_l,
+            vec2(inner.min.x, top + name.size.y + 3.),
+            &detail,
             secondary,
         );
     }
-    let button_rect = Rect::from_min_size(
-        vec2(row.max.x - button_w, row.center().y - 14.5),
-        vec2(button_w, 29.0),
-    );
-    ui.in_rect("server-picker-button", button_rect, |ui| {
-        ui.horizontal_right(|ui| {
-            ui.add(
-                GlassButton::new(tr("Выбрать сервер", "Choose server"))
-                    .icon(Icon::ChevronsUpDown)
-                    .small()
-                    .width(button_w),
+    if area.height() > 155. {
+        let prompt = cfg!(target_os = "linux")
+            && app.state.enabled
+            && app.state.connection.mode.uses_tun()
+            && !app.runner.is_connected();
+        let text = if prompt {
+            tr(
+                "Подтвердите доступ в окне Polkit, если оно появится",
+                "Approve the Polkit prompt if shown",
             )
-        })
-        .clicked()
-    })
+            .to_owned()
+        } else if server.is_none() || !prefs.home.options || !fx.show_details {
+            format!(
+                "{}  ·  {}",
+                app.state.connection.engine.label(),
+                app.state.connection.mode.label()
+            )
+        } else {
+            config::proxy_hint(&app.state.connection)
+        };
+        let line = fit_text(ui, &text, &TextStyle::new(12.5), inner.width());
+        let y = top + name.size.y + detail.size.y + 13.;
+        ui.painter().text(vec2(inner.min.x, y), &line, secondary);
+    }
+    if !compact {
+        ui.painter().icon(
+            vec2(inner.min.x + 8., inner.max.y - 16.),
+            16.,
+            Icon::ChevronsUpDown,
+            secondary.fade(0.65),
+        );
+    }
+    let r = Rect::from_min_size(vec2(inner.min.x, inner.max.y - 36.), vec2(178., 36.));
+    if fx.quick_ping
+        && let Some(sub) = sub
+        && let Some(j) = sub.selected_index()
+        && sub.servers[j].is_valid()
+    {
+        use crate::latency::Reading;
+        let key = (sub.id, sub.servers[j].id);
+        let reading = app.timings.get(key);
+        let ping = crate::latency::label(ui.ctx, ("quick", key), reading, fx.spring());
+        let label = ping.text.clone();
+        let region = Rect::from_min_size(vec2(inner.max.x - 100., r.min.y), vec2(100., 36.));
+        let check = ui.in_rect("quick-ping", region, |ui| {
+            ui.surface = surface;
+            ui.enabled = reading != Some(Reading::Pending);
+            ui.add(
+                GlassButton::new(&label)
+                    .width(region.width())
+                    .label_motion(ping.scale, ping.alpha),
+            )
+            .on_hover_text(ui, reading.unwrap_or(Reading::Pending).hint())
+        });
+        ui.ctx.access_label(
+            check.id,
+            format!("{} · {label}", tr("Текущий сервер", "Current server")),
+        );
+        if check.clicked() && reading != Some(Reading::Pending) {
+            app.timings.enqueue(sub, j);
+            ui.ctx.request_repaint();
+        }
+    }
+    ui.focus_ring(id, area, fx.radius);
+    if card.clicked {
+        if app.state.subscriptions.is_empty() {
+            app.open_add();
+        } else {
+            app.picker.open();
+            app.server_sheet_open = true;
+        }
+        ui.ctx.request_relayout();
+    }
+}
+
+/// The two views share the same index implementation and keep independent filters.
+fn expanded(ui: &mut Ui, area: Rect, app: &mut Mecta) {
+    let prefs = &app.state.prefs;
+    let home = prefs.home;
+    let surface = ui.glass(
+        ui.make_id("catalog"),
+        area,
+        prefs.effects.radius,
+        ui.ctx.theme.thick,
+        false,
+    );
+    ui.surface = surface;
+    let fg = surface.text_color();
+    let inner = area.shrink2(vec2(12., 13.));
+    let progress = app.timings.progress();
+    let narrow = inner.width() < 430.;
+    let updating = !app.fetching.is_empty();
+    let title = ui.layout_text(
+        tr("Подписки", "Subscriptions"),
+        &TextStyle::new(19.).weight(Weight::Bold),
+    );
+    let origin = inner.min + vec2(5., 18.);
+    let count = ui.layout_text(
+        &app.state.subscriptions.len().to_string(),
+        &TextStyle::new(12.).weight(Weight::Bold),
+    );
+    let badge = Rect::from_center_size(
+        origin + vec2(title.size.x + 22., 0.),
+        vec2(count.size.x + 16., 23.),
+    );
+    let mut p = ui.painter();
+    p.text(origin - vec2(0., title.size.y * 0.5), &title, fg);
+    p.fill(badge, Corner::Capsule, fg.fade(0.1));
+    p.text_centered(badge, &count, fg, 1.);
+    let mut action = None;
+    if home.actions || progress.is_some() {
+        ui.in_rect("batch", inner, |ui| {
+            ui.horizontal_right(|ui| {
+                ui.spacing = 7.;
+                for refresh in [true, false] {
+                    let (label, icon, enabled) = if refresh {
+                        (
+                            if updating {
+                                tr("Загрузка…", "Updating…")
+                            } else {
+                                tr("Обновить все", "Refresh all")
+                            },
+                            Icon::Download,
+                            !updating,
+                        )
+                    } else if progress.is_some() {
+                        (tr("Стоп", "Stop"), Icon::Close, true)
+                    } else {
+                        (
+                            tr("Пинг всех", "Ping all"),
+                            Icon::Flash,
+                            app.state
+                                .subscriptions
+                                .iter()
+                                .any(|s| !s.servers.is_empty()),
+                        )
+                    };
+                    let mut button = if narrow && refresh {
+                        GlassButton::icon_only(icon)
+                    } else {
+                        GlassButton::new(label).icon(icon)
+                    };
+                    if !refresh {
+                        button = button.tinted(ui.ctx.theme.accent);
+                    }
+                    ui.enabled = enabled;
+                    let response = ui.add(button).on_hover_text(
+                        ui,
+                        if refresh {
+                            label
+                        } else {
+                            crate::latency::Reading::Pending.hint()
+                        },
+                    );
+                    ui.ctx
+                        .access_label(response.id, format!("{} · {label}", tr("Главная", "Home")));
+                    if response.clicked() && enabled {
+                        if refresh {
+                            action = Some(ServerSheetAction::Refresh(None));
+                        } else if progress.is_some() {
+                            app.timings.stop();
+                            ui.ctx.request_repaint();
+                        } else {
+                            action = Some(ServerSheetAction::Ping(None));
+                        }
+                    }
+                }
+            });
+        });
+    }
+    let picker = &mut app.home_picker;
+    let sort_w = if narrow { 140. } else { 170. };
+    let field = Rect::from_min_size(
+        inner.min + vec2(0., 47.),
+        vec2(inner.width() - sort_w - 8., 36.),
+    );
+    let search = ui.in_rect("search", field, |ui| {
+        ui.add(
+            TextEdit::new(&mut picker.query)
+                .search()
+                .width(field.width())
+                .hint(tr("Найти сервер", "Find server")),
+        )
+    });
+    ui.ctx
+        .access_label(search.id, tr("Найти сервер", "Find server"));
+    let sort = Rect::from_min_size(
+        vec2(inner.max.x - sort_w, field.min.y + 1.),
+        vec2(sort_w, 34.),
+    );
+    let labels = [tr("Все", "All"), tr("А–Я", "A–Z"), tr("мс", "ms")];
+    let mut order = prefs.effects.server_order;
+    let sorted = ui.in_rect("sort", sort, |ui| {
+        ui.add(Segmented::new(&mut order, &labels).width(sort_w))
+            .on_hover_text(
+                ui,
+                tr(
+                    "Порядок подписки, имя или задержка",
+                    "Provider order, name or latency",
+                ),
+            )
+            .changed()
+    });
+    let mut reset = sorted || search.changed();
+    if search.changed() {
+        picker.search_folds.clear();
+    }
+    if reset {
+        picker.invalidate();
+    }
+    let options = (order, home.favorites_first, home.fold_groups);
+    if picker.options != options {
+        if picker.options.2 != home.fold_groups {
+            picker.initial_active = app.state.active;
+            picker.folds.clear();
+        }
+        picker.options = options;
+        picker.invalidate();
+        reset = true;
+    }
+    if !picker.valid {
+        picker.rebuild(&app.state.subscriptions, order, &app.timings);
+    }
+    let mut toggle = None;
+    let mut edit = None;
+    let mut delete = None;
+    let mut favorite = None;
+    let mut check = None;
+    let footer = if let Some((n, total)) = progress {
+        let r = Rect::from_min_size(
+            vec2(inner.min.x + 4., inner.max.y - 14.),
+            vec2(inner.width() - 114., 5.),
+        );
+        ui.in_rect("progress", r, |ui| {
+            ui.add(ProgressBar::new(n as f32 / total.max(1) as f32).height(5.));
+        });
+        let text = ui.layout_text(&format!("{n} / {total}"), &TextStyle::new(12.));
+        ui.painter().text(
+            vec2(
+                inner.max.x - text.size.x - 6.,
+                r.center().y - text.size.y * 0.5,
+            ),
+            &text,
+            fg,
+        );
+        28.
+    } else {
+        0.
+    };
+    let list = Rect {
+        min: inner.min + vec2(0., 94.),
+        max: inner.max - vec2(0., footer),
+    };
+    ui.in_rect("expanded", list, |ui| {
+        ui.spacing = 3.;
+        if reset {
+            rust_glass::widgets::scroll::set_scroll_offset(ui, "home-servers", Vec2::ZERO);
+        }
+        if picker.rows.is_empty() {
+            ui.space(16.);
+            ui.label(tr("Ничего не найдено", "No matches"));
+        }
+        ScrollArea::new()
+            .id("home-servers")
+            .height(list.height())
+            .fade(3., 7.)
+            .show_rows(ui, home.row_height, picker.rows.len(), |ui, range| {
+                for &(i, j) in &picker.rows[range] {
+                    let sub = &app.state.subscriptions[i];
+                    if let Some(j) = j {
+                        let s = &sub.servers[j];
+                        let key = (sub.id, s.id);
+                        let selected =
+                            app.state.active == Some(sub.id) && sub.selected_server == Some(s.id);
+                        use crate::widgets::RowAction;
+                        match server_row(
+                            ui,
+                            key,
+                            s,
+                            selected,
+                            app.timings.get(key),
+                            prefs,
+                            Some(sub.favorites.contains(&s.id)),
+                        ) {
+                            RowAction::Choose => {
+                                action = Some(ServerSheetAction::Pick {
+                                    sub_id: sub.id,
+                                    server_id: s.id,
+                                })
+                            }
+                            RowAction::Measure => check = Some((i, j)),
+                            RowAction::Favorite => favorite = Some((i, s.id)),
+                            RowAction::None => {}
+                        }
+                        continue;
+                    }
+                    let loading = app.fetching.contains_key(&sub.id);
+                    let error = app.fetch_errors.get(&sub.id);
+                    let row = ui.allocate(vec2(ui.available_width(), home.row_height));
+                    let button_w = if row.width() < 370. { 32. } else { 36. };
+                    let title = Rect {
+                        min: row.min,
+                        max: vec2(row.max.x - button_w * 4. - 4., row.max.y),
+                    };
+                    let id = ui.make_id(("fold", sub.id));
+                    let disclosure = ui.interact(id, title, Sense::Click);
+                    let folded = picker.folded(sub.id);
+                    if let Some(node) = ui.access(id, Role::Button, title) {
+                        node.label(format!("{} · {}", tr("Подписка", "Subscription"), sub.name))
+                            .selected(!folded);
+                    }
+                    ui.ctx.focusable(id);
+                    if disclosure.hovered {
+                        ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+                    }
+                    let color = if error.is_some() {
+                        blocks::danger_color(ui)
+                    } else {
+                        surface.secondary_color()
+                    };
+                    let detail = if loading {
+                        tr("Обновление…", "Refreshing…").to_owned()
+                    } else if let Some(err) = error {
+                        err.clone()
+                    } else {
+                        format!("{}  ·  {}", tr("Серверы", "Servers"), sub.servers.len())
+                    };
+                    let name = fit_text(
+                        ui,
+                        &sub.name,
+                        &TextStyle::new(15.).weight(Weight::Bold),
+                        title.width() - 38.,
+                    );
+                    let info = fit_text(ui, &detail, &TextStyle::new(11.5), title.width() - 38.);
+                    let cy = row.center().y;
+                    let row_fill =
+                        ui.ctx
+                            .theme
+                            .fill(fg.fade(if disclosure.hovered { 0.11 } else { 0.055 }));
+                    let mut p = ui.painter();
+                    p.fill(row.shrink2(vec2(0., 1.)), 12., row_fill);
+                    p.icon(
+                        vec2(row.min.x + 16., cy),
+                        16.,
+                        if folded {
+                            Icon::ChevronRight
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        fg,
+                    );
+                    p.text(
+                        vec2(row.min.x + 31., cy - 8. - name.size.y * 0.5),
+                        &name,
+                        fg,
+                    );
+                    p.text(
+                        vec2(row.min.x + 31., cy + 10. - info.size.y * 0.5),
+                        &info,
+                        color,
+                    );
+                    if let Some(err) = error {
+                        disclosure.on_hover_text(ui, err);
+                    }
+                    ui.focus_ring(id, title, 12.);
+                    if disclosure.clicked() {
+                        toggle = Some(sub.id);
+                    }
+                    for (idx, (icon, label, enabled)) in [
+                        (
+                            Icon::Flash,
+                            tr("Пинг подписки", "Ping subscription"),
+                            !sub.servers.is_empty(),
+                        ),
+                        (
+                            Icon::Download,
+                            tr("Обновить подписку", "Refresh subscription"),
+                            !loading,
+                        ),
+                        (Icon::Pencil, tr("Изменить", "Edit"), true),
+                        (Icon::Trash, tr("Удалить", "Delete"), true),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let rect = Rect::from_center_size(
+                            vec2(row.max.x - 4. - (3.5 - idx as f32) * button_w, cy),
+                            Vec2::splat(button_w),
+                        );
+                        let id = id.with(idx);
+                        let response = ui
+                            .interact(id, rect, if enabled { Sense::Click } else { Sense::Hover })
+                            .on_hover_text(ui, label);
+                        if let Some(node) = ui.access(id, Role::Button, rect) {
+                            node.label(format!("{label} · {}", sub.name));
+                            node.disabled = !enabled;
+                        }
+                        if enabled {
+                            ui.ctx.focusable(id);
+                        }
+                        let tint = if idx == 3 && response.hovered {
+                            blocks::danger_color(ui)
+                        } else {
+                            fg
+                        };
+                        if enabled && response.hovered {
+                            ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
+                            let hover_fill = ui.ctx.theme.fill(tint.fade(0.12));
+                            ui.painter()
+                                .fill(rect.shrink(1.), Corner::Capsule, hover_fill);
+                        }
+                        ui.painter().icon(
+                            rect.center(),
+                            17.,
+                            icon,
+                            tint.fade(if enabled { 0.87 } else { 0.28 }),
+                        );
+                        ui.focus_ring(id, rect, Corner::Capsule);
+                        if enabled && response.clicked() {
+                            match idx {
+                                0 => action = Some(ServerSheetAction::Ping(Some(sub.id))),
+                                1 => action = Some(ServerSheetAction::Refresh(Some(sub.id))),
+                                2 => edit = Some(i),
+                                _ => delete = Some(sub.id),
+                            }
+                        }
+                    }
+                }
+            });
+    });
+    if let Some(id) = toggle {
+        if picker.query.trim().is_empty() {
+            picker.folds.insert(id, !picker.folded(id));
+        } else if !picker.search_folds.insert(id) {
+            picker.search_folds.remove(&id);
+        }
+        picker.invalidate();
+        ui.ctx.request_relayout();
+    }
+    if let Some((i, id)) = favorite {
+        let set = &mut app.state.subscriptions[i].favorites;
+        if !set.insert(id) {
+            set.remove(&id);
+        }
+        picker.invalidate();
+        app.picker.invalidate();
+        app.save();
+        ui.ctx.request_relayout();
+    }
+    if sorted {
+        app.state.prefs.effects.server_order = order;
+        app.picker.invalidate();
+        app.save();
+        ui.ctx.request_relayout();
+    }
+    if let Some((i, j)) = check {
+        app.timings.enqueue(&app.state.subscriptions[i], j);
+        ui.ctx.request_repaint();
+    }
+    if let Some(i) = edit {
+        app.open_edit(i);
+        ui.ctx.request_relayout();
+    }
+    if let Some(id) = delete {
+        app.request_delete(id);
+        ui.ctx.request_relayout();
+    }
+    app.server_action(ui.ctx, action);
 }
 
 /// What the user did in the server picker sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerSheetAction {
     /// Make `sub_id` active and use `server_id` from it.
-    Pick { sub_id: u64, server_id: u64 },
+    Pick {
+        sub_id: u64,
+        server_id: u64,
+    },
     /// Download the servers of a subscription again.
-    Refresh(u64),
+    Refresh(Option<u64>),
+    Ping(Option<u64>),
     /// Close the sheet.
     Close,
 }
 
-/// Bottom sheet listing every server grouped by subscription. Called every
-/// frame so it can animate out. Returns the chosen action, if any.
+/// Only indices are cached. Refreshes, edits, profile switches and removals
+/// invalidate them. No copy of an address or credential lives in the index.
+#[derive(Default)]
+pub(crate) struct Picker {
+    query: String,
+    rows: Vec<(usize, Option<usize>)>,
+    valid: bool,
+    focus_search: bool,
+    groups: usize,
+    options: (usize, bool, bool),
+    folds: std::collections::HashMap<u64, bool>,
+    initial_active: Option<u64>,
+    search_folds: std::collections::HashSet<u64>,
+}
+impl Picker {
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+    }
+    pub fn open(&mut self) {
+        self.query.clear();
+        self.focus_search = true;
+        self.invalidate();
+    }
+    fn folded(&self, id: u64) -> bool {
+        if !self.query.trim().is_empty() {
+            return self.search_folds.contains(&id);
+        }
+        self.folds.get(&id).copied().unwrap_or_else(|| {
+            self.query.trim().is_empty() && self.options.2 && self.initial_active != Some(id)
+        })
+    }
+    fn rebuild(&mut self, subs: &[Subscription], order: usize, timings: &crate::latency::Timings) {
+        self.rows.clear();
+        self.groups = 0;
+        let needle = self.query.trim().to_lowercase();
+        for (i, sub) in subs.iter().enumerate() {
+            let all = needle.is_empty() || sub.name.to_lowercase().contains(&needle);
+            let start = self.rows.len();
+            self.rows.push((i, None));
+            if self.folded(sub.id) && needle.is_empty() {
+                self.groups += 1;
+                continue;
+            }
+            for (j, server) in sub.servers.iter().enumerate() {
+                if all
+                    || server.name.to_lowercase().contains(&needle)
+                    || server.host.to_lowercase().contains(&needle)
+                    || server.kind.label().to_lowercase().contains(&needle)
+                {
+                    self.rows.push((i, Some(j)));
+                }
+            }
+            // Sort each subscription independently, and only on a cache miss.
+            let rows = &mut self.rows[start + 1..];
+            match order {
+                1 => rows.sort_by_cached_key(|&(_, j)| {
+                    server_name_without_country(&sub.servers[j.unwrap()].name).to_lowercase()
+                }),
+                2 => rows.sort_by_key(|&(_, j)| {
+                    match timings.get((sub.id, sub.servers[j.unwrap()].id)) {
+                        Some(crate::latency::Reading::Ms(n)) => n,
+                        None | Some(crate::latency::Reading::Pending) => u32::MAX - 1,
+                        _ => u32::MAX,
+                    }
+                }),
+                _ => {}
+            }
+            if !all && self.rows.len() == start + 1 {
+                self.rows.pop();
+            } else {
+                self.groups += 1;
+                if self.folded(sub.id) {
+                    self.rows.truncate(start + 1);
+                } else if self.options.1 && !sub.favorites.is_empty() {
+                    self.rows[start + 1..].sort_by_key(|&(_, j)| {
+                        !sub.favorites.contains(&sub.servers[j.unwrap()].id)
+                    });
+                }
+            }
+        }
+        self.valid = true;
+    }
+}
+
 pub fn server_sheet(
     ctx: &mut Context,
     open: &mut bool,
-    app: &Mecta,
+    app: &mut Mecta,
 ) -> Option<ServerSheetAction> {
     let interactive = *open;
     let mut action = None;
-    let height = (ctx.screen.height() - 56.0).clamp(300.0, 540.0);
-    let width = (ctx.screen.width() - 48.0).clamp(300.0, 600.0);
+    let mut order = app.state.prefs.effects.server_order;
+    let row_height = app.state.prefs.effects.server_height();
+    let height = (ctx.screen.height() - 42.0).clamp(300.0, 676.0);
+    let width = (ctx.screen.width() - 48.0).clamp(300.0, 684.0);
     sheet(ctx, Id::new("server-picker"), open, width, height, |ui| {
         ui.spacing = 6.0;
-        let text_color = ui.surface.text_color();
         let secondary = ui.surface.secondary_color();
-        let danger = if ui.surface.darkness() > 0.5 {
-            Color::hex(0xFF6B60)
-        } else {
-            Color::hex(0xD70015)
-        };
-
-        let title = ui.layout_text(tr("Выберите сервер", "Choose a server"), &TextStyle::new(22.0).weight(Weight::Bold));
-        let head = ui.allocate(vec2(ui.available_width(), title.size.y));
-        ui.painter().text(head.min, &title, text_color);
-
-        let active = app.state.active_subscription();
-        let subtitle = match active {
-            Some(sub) => {
-                if i18n::is_english() {
-                    format!(
-                        "“{}” is active now. Picking a server from another subscription will make it active.",
-                        short(&sub.name, 28)
-                    )
+        let picker = &mut app.picker;
+        let options = (order, app.state.prefs.home.favorites_first, false);
+        if picker.options != options {
+            picker.options = options;
+            picker.invalidate();
+        }
+        let bar = ui.allocate(vec2(ui.available_width(), 38.0));
+        let progress = app.timings.progress();
+        let available = app
+            .state
+            .subscriptions
+            .iter()
+            .any(|s| !s.servers.is_empty());
+        let updating = !app.fetching.is_empty();
+        let actions = Rect::from_min_size(vec2(bar.max.x - 284.0, bar.min.y), vec2(284.0, 38.0));
+        ui.in_rect("server-actions", actions, |ui| {
+            ui.horizontal_right(|ui| {
+                ui.spacing = 8.0;
+                ui.enabled = interactive && !updating && !app.state.subscriptions.is_empty();
+                let refresh = if updating {
+                    tr("Обновление…", "Updating…")
                 } else {
-                    format!(
-                        "Сейчас активна «{}». Сервер из другой подписки сделает её активной.",
-                        short(&sub.name, 28)
-                    )
+                    tr("Обновить все", "Refresh all")
+                };
+                if ui.add(GlassButton::new(refresh).width(138.0)).clicked() && ui.enabled {
+                    action = Some(ServerSheetAction::Refresh(None));
                 }
-            }
-            None => tr(
-                "Добавьте подписку, чтобы выбирать серверы.",
-                "Add a subscription to choose servers.",
-            )
-            .to_string(),
-        };
-        ui.styled_text(&subtitle, TextStyle::new(12.5), secondary);
-        ui.space(2.0);
-
-        let footer_h = 46.0;
-        let body_h = (ui.available_height() - footer_h).max(90.0);
-        ScrollArea::new()
-            .id("server-sheet-scroll")
-            .height(body_h)
-            .fade(10.0, 16.0)
-            .show(ui, |ui| {
-                ui.spacing = 5.0;
-                if app.state.subscriptions.is_empty() {
-                    ui.space(8.0);
-                    ui.styled_text(
-                        tr(
-                            "Подписок пока нет. Добавьте подписку на главной странице.",
-                            "No subscriptions yet. Add a subscription on the Home page.",
-                        ),
-                        TextStyle::new(13.5),
-                        secondary,
-                    );
-                    return;
-                }
-                for sub in &app.state.subscriptions {
-                    let is_active = app.state.active == Some(sub.id);
-                    let loading = app.fetching.contains_key(&sub.id);
-                    let error = app.fetch_errors.get(&sub.id);
-                    let width = ui.available_width();
-                    let group = ui.allocate(vec2(width, 40.0));
-                    let btn_w = 120.0;
-                    let text_max = (group.width() - btn_w - 12.0).max(70.0);
-                    let name = fit_text(
-                        ui,
-                        &sub.name,
-                        &TextStyle::new(15.0).weight(Weight::Semibold),
-                        text_max,
-                    );
-                    let (status, status_color) = if loading {
-                        (
-                            if i18n::is_english() {
-                                format!("Loading… · servers: {}", sub.servers.len())
-                            } else {
-                                format!("Загрузка… · серверов: {}", sub.servers.len())
-                            },
-                            ui.ctx.theme.accent,
-                        )
-                    } else if let Some(err) = error {
-                        (
-                            if i18n::is_english() {
-                                format!("Error: {err}")
-                            } else {
-                                format!("Ошибка: {err}")
-                            },
-                            danger,
-                        )
-                    } else if sub.servers.is_empty() {
-                        (
-                            tr(
-                                "Серверов нет — нажмите «Обновить»",
-                                "No servers — click “Refresh”",
-                            )
-                            .to_string(),
-                            secondary.fade(0.85),
-                        )
-                    } else if is_active {
-                        (
-                            if i18n::is_english() {
-                                format!("Servers: {} · active subscription", sub.servers.len())
-                            } else {
-                                format!("Серверов: {} · активная подписка", sub.servers.len())
-                            },
-                            secondary,
-                        )
+                ui.enabled = interactive && (available || progress.is_some());
+                let label = if progress.is_some() {
+                    tr("Остановить", "Stop tests")
+                } else {
+                    tr("Пинг всех", "Ping all")
+                };
+                if ui
+                    .add(GlassButton::new(label).width(134.0).prominent())
+                    .on_hover_text(ui, crate::latency::Reading::Pending.hint())
+                    .clicked()
+                    && ui.enabled
+                {
+                    if progress.is_some() {
+                        app.timings.stop();
+                        ui.ctx.request_repaint();
                     } else {
-                        (
-                            if i18n::is_english() {
-                                format!("Servers: {}", sub.servers.len())
-                            } else {
-                                format!("Серверов: {}", sub.servers.len())
-                            },
-                            secondary,
-                        )
-                    };
-                    let status_l = fit_text(ui, &status, &TextStyle::new(11.5), text_max);
-                    {
-                        let mut p = ui.painter();
-                        p.text(vec2(group.min.x + 2.0, group.min.y + 2.0), &name, text_color);
-                        p.text(
-                            vec2(group.min.x + 2.0, group.min.y + 20.0),
-                            &status_l,
-                            status_color,
+                        action = Some(ServerSheetAction::Ping(None));
+                    }
+                }
+            })
+        });
+        let filters = ui.allocate(vec2(ui.available_width(), 36.0));
+        let sort_width = 210.0;
+        let field =
+            Rect::from_min_size(filters.min, vec2(filters.width() - sort_width - 10.0, 36.0));
+        let search = ui.in_rect("filter", field, |ui| {
+            ui.add(
+                TextEdit::new(&mut picker.query)
+                    .search()
+                    .width(field.width())
+                    .hint(tr(
+                        "Поиск по серверам и подпискам",
+                        "Search servers and subscriptions",
+                    )),
+            )
+        });
+        let sort = Rect::from_min_size(
+            vec2(filters.max.x - sort_width, filters.min.y + 1.0),
+            vec2(sort_width, 34.0),
+        );
+        let labels = if i18n::is_english() {
+            ["Default", "A–Z", "ms"]
+        } else {
+            ["Список", "А–Я", "мс"]
+        };
+        let changed = ui.in_rect("order", sort, |ui| {
+            ui.add(Segmented::new(&mut order, &labels).width(sort_width))
+                .on_hover_text(
+                    ui,
+                    tr(
+                        "Порядок подписки, по имени или по задержке",
+                        "Provider order, name, or latency",
+                    ),
+                )
+                .changed()
+        });
+        if changed {
+            picker.options.0 = order;
+            picker.invalidate();
+        }
+        ui.ctx
+            .access_label(search.id, tr("Поиск серверов", "Search servers"));
+        if interactive && picker.focus_search {
+            picker.focus_search = false;
+            ui.ctx.set_focus(Some(search.id));
+        }
+        if search.changed() {
+            picker.invalidate();
+        }
+        if !picker.valid {
+            picker.rebuild(&app.state.subscriptions, order, &app.timings);
+            rust_glass::widgets::scroll::set_scroll_offset(ui, "server-sheet-scroll", Vec2::ZERO);
+        }
+        let count = picker.rows.len() - picker.groups;
+        let heading = format!("{}  ·  {count}", tr("Серверы", "Servers"));
+        let title = fit_text(
+            ui,
+            &heading,
+            &TextStyle::new(19.0).weight(Weight::Bold),
+            bar.width() - 290.0,
+        );
+        let fg = ui.surface.text_color();
+        ui.painter().text(
+            vec2(bar.min.x, bar.center().y - title.size.y * 0.5),
+            &title,
+            fg,
+        );
+        let body_h = (ui.available_height() - 58.0).max(90.0);
+        ui.space(4.0);
+        if picker.rows.is_empty() {
+            ui.space(24.0);
+            let msg = if app.state.subscriptions.is_empty() {
+                tr(
+                    "Сначала добавьте подписку на главной.",
+                    "Add a subscription on Home first.",
+                )
+            } else {
+                tr(
+                    "Совпадений нет. Измените запрос.",
+                    "No matches. Try another search.",
+                )
+            };
+            ui.styled_text(msg, TextStyle::new(14.0), secondary);
+        } else {
+            ScrollArea::new()
+                .id("server-sheet-scroll")
+                .height(body_h)
+                .fade(5.0, 10.0)
+                .show_rows(ui, row_height, picker.rows.len(), |ui, range| {
+                    for &(i, j) in &picker.rows[range] {
+                        let sub = &app.state.subscriptions[i];
+                        let active = app.state.active == Some(sub.id);
+                        if let Some(j) = j {
+                            let s = &sub.servers[j];
+                            let key = (sub.id, s.id);
+                            let result = server_row(
+                                ui,
+                                key,
+                                s,
+                                active && sub.selected_server == Some(s.id),
+                                app.timings.get(key),
+                                &app.state.prefs,
+                                None,
+                            );
+                            if interactive {
+                                match result {
+                                    crate::widgets::RowAction::Choose => {
+                                        action = Some(ServerSheetAction::Pick {
+                                            sub_id: sub.id,
+                                            server_id: s.id,
+                                        })
+                                    }
+                                    crate::widgets::RowAction::Measure => {
+                                        app.timings.enqueue(sub, j);
+                                        ui.ctx.request_repaint();
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            continue;
+                        }
+                        let loading = app.fetching.contains_key(&sub.id);
+                        let error = app.fetch_errors.get(&sub.id);
+                        let r = ui.allocate(vec2(ui.available_width(), row_height));
+                        let room = r.width() - 244.0;
+                        let name = fit_text(
+                            ui,
+                            &sub.name,
+                            &TextStyle::new(15.0).weight(Weight::Semibold),
+                            room,
                         );
-                    }
-                    let button_rect = Rect::from_min_size(
-                        vec2(group.max.x - btn_w, group.center().y - 15.0),
-                        vec2(btn_w, 30.0),
-                    );
-                    let refresh = ui.in_rect(
-                        ("server-group-refresh", sub.id),
-                        button_rect,
-                        |ui| {
-                            ui.horizontal_right(|ui| {
-                                ui.add(
-                                    GlassButton::new(tr("Обновить", "Refresh"))
-                                        .icon(Icon::Download)
-                                        .small()
-                                        .width(btn_w),
-                                )
-                            })
-                        },
-                    );
-                    ui.ctx.access_label(
-                        refresh.id,
-                        if i18n::is_english() {
-                            format!("Refresh “{}”", sub.name)
+                        let count = format!("{} {}", tr("Серверов", "Servers"), sub.servers.len());
+                        let label = if loading {
+                            tr("Обновление…", "Refreshing…")
+                        } else if let Some(err) = error {
+                            err
                         } else {
-                            format!("Обновить «{}»", sub.name)
-                        },
-                    );
-                    if refresh.clicked() && interactive && !loading {
-                        action = Some(ServerSheetAction::Refresh(sub.id));
-                    }
-
-                    if sub.servers.is_empty() {
-                        ui.space(2.0);
-                        continue;
-                    }
-                    for server in &sub.servers {
-                        let selected = is_active
-                            && sub.selected_server().map(|s| s.id) == Some(server.id);
-                        if server_row(ui, (sub.id, server.id), server, selected)
-                            && interactive
-                        {
-                            action = Some(ServerSheetAction::Pick {
-                                sub_id: sub.id,
-                                server_id: server.id,
-                            });
+                            &count
+                        };
+                        let info = fit_text(ui, label, &TextStyle::new(12.0), room);
+                        let fg = ui.surface.text_color();
+                        let hint = if error.is_some() {
+                            blocks::danger_color(ui)
+                        } else {
+                            secondary
+                        };
+                        let mut p = ui.painter();
+                        p.text(r.min + vec2(4.0, 12.0), &name, fg);
+                        p.text(r.min + vec2(4.0, 34.0), &info, hint);
+                        let area = Rect::from_center_size(
+                            vec2(r.max.x - 181.0, r.center().y),
+                            vec2(92.0, 36.0),
+                        );
+                        let ping = ui.in_rect(("ping-sub", sub.id), area, |ui| {
+                            ui.enabled = interactive && !sub.servers.is_empty();
+                            ui.add(GlassButton::new(tr("Пинг", "Ping")).width(92.0))
+                                .on_hover_text(
+                                    ui,
+                                    tr(
+                                        "Проверить все серверы подписки",
+                                        "Test every server in this subscription",
+                                    ),
+                                )
+                        });
+                        ui.ctx.access_label(
+                            ping.id,
+                            if i18n::is_english() {
+                                format!("Ping “{}”", sub.name)
+                            } else {
+                                format!("Пинг «{}»", sub.name)
+                            },
+                        );
+                        if ping.clicked() && interactive && !sub.servers.is_empty() {
+                            action = Some(ServerSheetAction::Ping(Some(sub.id)));
+                        }
+                        let button = Rect::from_center_size(
+                            vec2(r.max.x - 63.0, r.center().y),
+                            vec2(124.0, 36.0),
+                        );
+                        let refresh = ui.in_rect(("refresh", sub.id), button, |ui| {
+                            ui.enabled = interactive && !loading;
+                            ui.add(
+                                GlassButton::new(tr("Обновить", "Refresh"))
+                                    .icon(Icon::Download)
+                                    .width(124.0),
+                            )
+                        });
+                        ui.ctx.access_label(
+                            refresh.id,
+                            if i18n::is_english() {
+                                format!("Refresh “{}”", sub.name)
+                            } else {
+                                format!("Обновить «{}»", sub.name)
+                            },
+                        );
+                        if refresh.clicked() && interactive && !loading {
+                            action = Some(ServerSheetAction::Refresh(Some(sub.id)));
                         }
                     }
-                    ui.space(6.0);
-                }
-            });
-
+                });
+        }
         let footer = Rect::from_min_size(
             vec2(ui.max_rect.min.x, ui.max_rect.max.y - 38.0),
             vec2(ui.max_rect.width(), 38.0),
         );
+        let status = if let Some((n, total)) = progress {
+            let bar = Rect::from_min_size(
+                footer.min + vec2(2.0, -5.0),
+                vec2((footer.width() - 144.0).min(460.0), 4.0),
+            );
+            ui.in_rect("check-progress", bar, |ui| {
+                let r = ui.add(ProgressBar::new(n as f32 / total.max(1) as f32).height(4.0));
+                ui.ctx
+                    .access_label(r.id, tr("Проверка серверов", "Checking servers"));
+            });
+            format!(
+                "{}  {n} / {total}  ·  GET  ·  Keep-Alive",
+                tr("Проверено", "Checked")
+            )
+        } else if updating {
+            format!(
+                "{}  {}",
+                tr("Обновление подписок", "Updating subscriptions"),
+                app.fetching.len()
+            )
+        } else {
+            tr(
+                "GET через прокси  ·  Keep-Alive  ·  www.gstatic.com",
+                "GET via proxy  ·  Keep-Alive  ·  www.gstatic.com",
+            )
+            .to_owned()
+        };
+        let caption = fit_text(ui, &status, &TextStyle::new(12.5), footer.width() - 144.0);
+        ui.painter().text(
+            vec2(footer.min.x + 2.0, footer.center().y - caption.size.y * 0.5),
+            &caption,
+            secondary,
+        );
         ui.in_rect("server-sheet-footer", footer, |ui| {
             ui.horizontal_right(|ui| {
-                if ui.add(GlassButton::new(tr("Закрыть", "Close")).width(122.0)).clicked() && interactive {
+                if ui
+                    .add(GlassButton::new(tr("Закрыть", "Close")).width(122.0))
+                    .clicked()
+                    && interactive
+                {
                     action = Some(ServerSheetAction::Close);
                 }
-            });
+            })
         });
     });
+    if order != app.state.prefs.effects.server_order {
+        app.state.prefs.effects.server_order = order;
+        app.save();
+        ctx.request_relayout();
+    }
     if matches!(
         action,
         Some(ServerSheetAction::Pick { .. } | ServerSheetAction::Close)
@@ -868,13 +1631,23 @@ fn section_header(ui: &mut Ui, count: usize, ink: BackgroundInk) {
     let rect = ui.allocate(vec2(width, 26.0));
     let text_color = ink.primary;
     let secondary = ink.secondary;
-    let fill = if ink.on_light { Color::black(0.07) } else { Color::white(0.12) };
+    let fill = if ink.on_light {
+        Color::black(0.07)
+    } else {
+        Color::white(0.12)
+    };
 
-    let title = ui.layout_text(tr("Подписки", "Subscriptions"), &TextStyle::new(18.0).weight(Weight::Semibold));
+    let title = ui.layout_text(
+        tr("Подписки", "Subscriptions"),
+        &TextStyle::new(18.0).weight(Weight::Semibold),
+    );
     let count_text = count.to_string();
     let count_l = ui.layout_text(&count_text, &TextStyle::new(12.0).weight(Weight::Semibold));
     let pill = Rect::from_center_size(
-        vec2(rect.min.x + title.size.x + 10.0 + (count_l.size.x + 16.0) * 0.5, rect.center().y),
+        vec2(
+            rect.min.x + title.size.x + 10.0 + (count_l.size.x + 16.0) * 0.5,
+            rect.center().y,
+        ),
         vec2(count_l.size.x + 16.0, 21.0),
     );
     let hint = tr(
@@ -883,12 +1656,19 @@ fn section_header(ui: &mut Ui, count: usize, ink: BackgroundInk) {
     );
     let hint_l = ui.layout_text(hint, &TextStyle::new(12.5));
     let mut p = ui.painter();
-    p.text(vec2(rect.min.x, rect.center().y - title.size.y * 0.5), &title, text_color);
+    p.text(
+        vec2(rect.min.x, rect.center().y - title.size.y * 0.5),
+        &title,
+        text_color,
+    );
     p.fill(pill, Corner::Capsule, fill);
     p.text_centered(pill, &count_l, secondary, 1.0);
     if rect.max.x - (pill.max.x + 18.0) > hint_l.size.x {
         p.text(
-            vec2(rect.max.x - hint_l.size.x, rect.center().y - hint_l.size.y * 0.5),
+            vec2(
+                rect.max.x - hint_l.size.x,
+                rect.center().y - hint_l.size.y * 0.5,
+            ),
             &hint_l,
             secondary.fade(0.82),
         );
@@ -897,89 +1677,119 @@ fn section_header(ui: &mut Ui, count: usize, ink: BackgroundInk) {
 
 /// Subscription blocks in a bento grid, or a friendly empty state.
 fn subscriptions(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
-    let subs: Vec<Subscription> = app.state.subscriptions.clone();
+    let subs = &app.state.subscriptions;
     // A subscription that disappeared also leaves the resize mode.
     if let Some(id) = app.resize_id
         && !subs.iter().any(|s| s.id == id)
     {
         app.resize_id = None;
     }
+    if subs.is_empty() && !app.is_pro() {
+        quick_add(ui, app);
+        return;
+    }
     section_header(ui, subs.len(), ink);
     if subs.is_empty() {
-        ui.glass_panel(Material::THICK, |ui| empty_state(ui, app));
+        ui.glass_panel(ui.ctx.theme.thick, |ui| empty_state(ui, app));
         return;
     }
     let active = app.state.active;
     let enabled = app.state.enabled;
+    let tile_h = if app.state.prefs.effects.compact {
+        128.0
+    } else {
+        TILE_HEIGHT
+    };
     let cells: Vec<blocks::Cell> = subs
         .iter()
         .map(|sub| match sub.size {
-            TileSize::Small => blocks::Cell::new(1, TILE_HEIGHT),
-            TileSize::Wide => blocks::Cell::new(2, TILE_HEIGHT),
-            TileSize::Large => blocks::Cell::new(2, TILE_HEIGHT * 2.0 + blocks::GAP),
+            TileSize::Small => blocks::Cell::new(1, tile_h),
+            TileSize::Wide => blocks::Cell::new(2, tile_h),
+            TileSize::Large => blocks::Cell::new(2, tile_h * 2.0 + blocks::GAP),
         })
         .collect();
+    let mut pending = None;
     blocks::bento(ui, &cells, |ui, index, rect| {
+        if !rect.expand(64.0).intersect(ui.clip).is_positive() {
+            return;
+        }
         let sub = &subs[index];
         let is_active = active == Some(sub.id);
         let loading = app.fetching.contains_key(&sub.id);
         let error = app.fetch_errors.get(&sub.id).map(String::as_str);
         let resizing = app.resize_id == Some(sub.id);
-        match subscription_tile(
+        let action = subscription_tile(
             ui,
             sub,
             rect,
-            is_active,
-            is_active && enabled,
-            loading,
-            error,
-            resizing,
-        ) {
-            TileAction::Select if !is_active => {
+            crate::widgets::TileState {
+                active: is_active,
+                live: is_active && enabled && app.runner.is_connected(),
+                loading,
+                error,
+                resizing,
+                prefs: &app.state.prefs,
+                timings: &app.timings,
+            },
+        );
+        if action != TileAction::None {
+            pending = Some((index, action));
+        }
+    });
+    if let Some((index, action)) = pending {
+        let sub = &subs[index];
+        let id = sub.id;
+        let name = short(&sub.name, 24);
+        match action {
+            TileAction::Select if active != Some(id) => {
                 app.resize_id = None;
-                app.state.active = Some(sub.id);
-                app.state.save();
+                app.state.active = Some(id);
+                app.runner.clear_error();
+                if sub.selected_server().is_none() {
+                    app.state.enabled = false;
+                }
+                app.save();
                 let text = if app.state.enabled {
                     if i18n::is_english() {
-                        format!("Traffic switched to “{}”", short(&sub.name, 24))
+                        format!("Switching to “{}”", name)
                     } else {
-                        format!("Трафик переключён на «{}»", short(&sub.name, 24))
+                        format!("Переключение на «{}»", name)
                     }
                 } else if i18n::is_english() {
-                    format!("Active subscription — “{}”", short(&sub.name, 24))
+                    format!("Active subscription — “{}”", name)
                 } else {
-                    format!("Активная подписка — «{}»", short(&sub.name, 24))
+                    format!("Активная подписка — «{}»", name)
                 };
-                ui.ctx.toast(Some(Icon::Check), text);
+                ui.ctx.notify(Some(Icon::Check), text);
                 ui.ctx.request_relayout();
             }
-            TileAction::Refresh => app.start_fetch(ui.ctx, sub.id),
-            TileAction::Edit => app.open_edit(sub),
-            TileAction::Delete => app.request_delete(sub.id),
+            TileAction::Refresh => app.start_fetch(ui.ctx, id),
+            TileAction::Edit => app.open_edit(index),
+            TileAction::Delete => app.request_delete(id),
             TileAction::LongPress => {
-                if app.resize_id != Some(sub.id) {
-                    app.resize_id = Some(sub.id);
+                if app.resize_id != Some(id) {
+                    app.resize_id = Some(id);
                     ui.ctx.request_relayout();
                 }
             }
             TileAction::Resize(size) => {
                 app.resize_id = None;
-                if let Some(entry) = app.state.subscriptions.iter_mut().find(|s| s.id == sub.id)
+                if let Some(entry) = app.state.subscriptions.iter_mut().find(|s| s.id == id)
                     && entry.size != size
                 {
                     entry.size = size;
-                    app.state.save();
+                    app.save();
                     let phrase = match size {
                         TileSize::Small => tr("обычный размер", "standard size"),
                         TileSize::Wide => tr("широкий блок", "wide block"),
                         TileSize::Large => tr("большой блок", "large block"),
                     };
-                    ui.ctx.toast(
+                    ui.ctx.notify(
                         Some(Icon::Check),
                         if i18n::is_english() {
-                            format!("“{}” — {}", short(&sub.name, 22), phrase)
+                            format!("“{}” — {}", name, phrase)
                         } else {
-                            format!("«{}» — {}", short(&sub.name, 22), phrase)
+                            format!("«{}» — {}", name, phrase)
                         },
                     );
                 }
@@ -991,7 +1801,7 @@ fn subscriptions(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
             }
             TileAction::Select | TileAction::None => {}
         }
-    });
+    }
 }
 
 /// Empty subscriptions card with a call to action.
@@ -1004,13 +1814,21 @@ fn empty_state(ui: &mut Ui, app: &mut Mecta) {
     let disc = ui.allocate(Vec2::splat(78.0));
     {
         let mut p = ui.painter();
-        let fill = if dark { Color::white(0.08) } else { Color::black(0.055) };
+        let fill = if dark {
+            Color::white(0.08)
+        } else {
+            Color::black(0.055)
+        };
         p.fill(disc, Corner::Capsule, fill);
         p.stroke(
             disc,
             Corner::Capsule,
             1.0,
-            if dark { Color::white(0.14) } else { Color::black(0.07) },
+            if dark {
+                Color::white(0.14)
+            } else {
+                Color::black(0.07)
+            },
         );
         p.icon(disc.center(), 34.0, Icon::Layers, secondary);
     }
@@ -1045,96 +1863,8 @@ fn empty_state(ui: &mut Ui, app: &mut Mecta) {
 }
 
 /// The Simple home: a paste-link card when there are no VPNs yet, otherwise
-/// the same subscription list in a quieter single-column form.
-fn simple_subscriptions(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
-    let subs: Vec<Subscription> = app.state.subscriptions.clone();
-    if let Some(id) = app.resize_id
-        && !subs.iter().any(|s| s.id == id)
-    {
-        app.resize_id = None;
-    }
-    if subs.is_empty() {
-        quick_add(ui, app);
-        return;
-    }
-    section_header(ui, subs.len(), ink);
-    let active = app.state.active;
-    let enabled = app.state.enabled;
-    let cells: Vec<blocks::Cell> = subs
-        .iter()
-        .map(|sub| match sub.size {
-            TileSize::Small => blocks::Cell::new(1, TILE_HEIGHT),
-            TileSize::Wide => blocks::Cell::new(2, TILE_HEIGHT),
-            TileSize::Large => blocks::Cell::new(2, TILE_HEIGHT * 2.0 + blocks::GAP),
-        })
-        .collect();
-    blocks::bento(ui, &cells, |ui, index, rect| {
-        let sub = &subs[index];
-        let is_active = active == Some(sub.id);
-        let loading = app.fetching.contains_key(&sub.id);
-        let error = app.fetch_errors.get(&sub.id).map(String::as_str);
-        let resizing = app.resize_id == Some(sub.id);
-        match subscription_tile(
-            ui,
-            sub,
-            rect,
-            is_active,
-            is_active && enabled,
-            loading,
-            error,
-            resizing,
-        ) {
-            TileAction::Select if !is_active => {
-                app.resize_id = None;
-                app.state.active = Some(sub.id);
-                app.state.save();
-                let text = if app.state.enabled {
-                    if i18n::is_english() {
-                        format!("Traffic switched to “{}”", short(&sub.name, 24))
-                    } else {
-                        format!("Трафик переключён на «{}»", short(&sub.name, 24))
-                    }
-                } else if i18n::is_english() {
-                    format!("Active subscription — “{}”", short(&sub.name, 24))
-                } else {
-                    format!("Активная подписка — «{}»", short(&sub.name, 24))
-                };
-                ui.ctx.toast(Some(Icon::Check), text);
-                ui.ctx.request_relayout();
-            }
-            TileAction::Refresh => app.start_fetch(ui.ctx, sub.id),
-            TileAction::Edit => app.open_edit(sub),
-            TileAction::Delete => app.request_delete(sub.id),
-            TileAction::LongPress => {
-                if app.resize_id != Some(sub.id) {
-                    app.resize_id = Some(sub.id);
-                    ui.ctx.request_relayout();
-                }
-            }
-            TileAction::Resize(size) => {
-                app.resize_id = None;
-                if let Some(entry) = app.state.subscriptions.iter_mut().find(|s| s.id == sub.id)
-                    && entry.size != size
-                {
-                    entry.size = size;
-                    app.state.save();
-                }
-                ui.ctx.request_relayout();
-            }
-            TileAction::CancelResize => {
-                app.resize_id = None;
-                ui.ctx.request_relayout();
-            }
-            TileAction::Select | TileAction::None => {}
-        }
-    });
-}
-
-/// The one-field Simple flow: paste a subscription link and it is added and
-/// loaded right away.
 fn quick_add(ui: &mut Ui, app: &mut Mecta) {
-    let accent = ui.ctx.theme.accent;
-    ui.glass_panel(Material::THICK, |ui| {
+    ui.glass_panel(ui.ctx.theme.thick, |ui| {
         ui.spacing = 10.0;
         let title = ui.layout_text(
             tr("Вставьте ссылку на VPN", "Paste a VPN link"),
@@ -1154,13 +1884,13 @@ fn quick_add(ui: &mut Ui, app: &mut Mecta) {
         );
         ui.space(4.0);
         let width = ui.available_width();
-        let btn_w = 190.0;
-        let field_w = (width - btn_w - 10.0).max(180.0);
+        let btn_w = if width<420.{120.}else{170.};
+        let field_w = (width - btn_w - 10.0).max(110.0);
         ui.horizontal(|ui| {
             ui.spacing = 10.0;
             let url_resp = ui.add(
                 TextEdit::new(&mut app.quick_link)
-                    .hint("https://example.com/subscribe")
+                    .password().hint("https://example.com/subscribe")
                     .icon(Icon::Link)
                     .width(field_w),
             );
@@ -1168,7 +1898,7 @@ fn quick_add(ui: &mut Ui, app: &mut Mecta) {
                 app.quick_error = false;
             }
             let add = ui.add(
-                GlassButton::new(tr("Подключить", "Connect"))
+                GlassButton::new(tr("Добавить", "Add"))
                     .icon(Icon::Check)
                     .prominent()
                     .width(btn_w),
@@ -1179,28 +1909,16 @@ fn quick_add(ui: &mut Ui, app: &mut Mecta) {
                     app.quick_error = true;
                     ui.ctx.request_relayout();
                 } else {
-                    let id = app.state.next_id.max(1);
-                    app.state.next_id = id + 1;
-                    let display = derive_name(&url, id);
-                    app.state.subscriptions.push(Subscription {
-                        id,
-                        name: display.clone(),
+                    app.editor = Editor {
                         url,
-                        servers: Vec::new(),
-                        selected_server: None,
-                        size: TileSize::Small,
-                    });
-                    app.state.active = Some(id);
-                    app.state.enabled = false;
-                    app.quick_link.clear();
-                    app.quick_error = false;
-                    app.state.save();
-                    app.start_fetch(ui.ctx, id);
-                    app.pay_flash = Some(crate::PayFlash {
-                        sub_id: id,
-                        name: display,
-                        started: ui.ctx.time,
-                    });
+                        ..Default::default()
+                    };
+                    if app.commit_editor(ui.ctx) {
+                        app.quick_link.clear();
+                        app.quick_error = false;
+                    } else {
+                        app.quick_error = true;
+                    }
                     ui.ctx.request_relayout();
                 }
             }
@@ -1209,8 +1927,8 @@ fn quick_add(ui: &mut Ui, app: &mut Mecta) {
             let danger = blocks::danger_color(ui);
             ui.styled_text(
                 tr(
-                    "Вставьте ссылку, чтобы добавить VPN.",
-                    "Paste a link to add a VPN.",
+                    "Вставьте рабочую ссылку, чтобы добавить VPN.",
+                    "Paste a valid link to add a VPN.",
                 ),
                 TextStyle::new(12.5).weight(Weight::Medium),
                 danger,
@@ -1218,117 +1936,16 @@ fn quick_add(ui: &mut Ui, app: &mut Mecta) {
         } else {
             ui.styled_text(
                 tr(
-                    "Серверы загрузятся автоматически, после этого останется включить переключатель.",
-                    "Servers will load automatically; after that, just turn on the switch.",
+                    "После загрузки выберите сервер и нажмите кнопку подключения.",
+                    "Once loaded, choose a server and press the power button.",
                 ),
                 TextStyle::new(12.5),
                 secondary.fade(0.85),
             );
         }
-        let _ = accent;
     });
 }
 
-/// Full-window Apple Pay style success check shown once after a new VPN was
-/// added. Fades out on its own after about a second and a half.
-fn pay_flash(ui: &mut Ui, app: &mut Mecta) {
-    let Some(flash) = &app.pay_flash else {
-        return;
-    };
-    let elapsed = (ui.ctx.time - flash.started) as f32;
-    if elapsed > 1.75 {
-        app.pay_flash = None;
-        return;
-    }
-    ui.ctx
-        .request_repaint_after(std::time::Duration::from_millis(16));
-    let screen = ui.ctx.screen;
-    let layer = ui.ctx.layer(Id::new("pay-flash"), Order::Modal);
-    let dim = smoothstep(0.0, 0.14, elapsed) * (1.0 - smoothstep(1.25, 1.75, elapsed));
-    let pop = smoothstep(0.0, 0.20, elapsed);
-    let ring = smoothstep(0.05, 0.40, elapsed);
-    let check = smoothstep(0.28, 0.62, elapsed);
-    let fade = 1.0 - smoothstep(1.25, 1.75, elapsed);
-    let accent = ui.ctx.theme.accent;
-    let green = Color::hex(0x22C55E);
-    let name = short(&flash.name, 34);
-    let title = ui.layout_text(tr("VPN добавлен", "VPN added"), &TextStyle::new(24.0).weight(Weight::Bold));
-    let sub = ui.layout_text(&name, &TextStyle::new(14.5));
-
-    let mut p = ui.ctx.painter(layer, screen);
-    p.fill(screen, 0.0, Color::black(0.34 * dim));
-    let c = screen.center();
-    let scale = 0.72 + 0.28 * pop + 0.025 * (1.0 - ring);
-    let radius = 62.0 * scale;
-
-    // Soft glow behind the badge.
-    let glow = Rect::from_center_size(c, Vec2::splat(radius * 2.0 + 44.0));
-    p.fill(glow, Corner::Capsule, green.alpha(0.10 * fade * ring));
-    p.shadow(
-        Rect::from_center_size(c, Vec2::splat(radius * 2.0)),
-        Corner::Capsule,
-        34.0,
-        green.alpha(0.55 * fade),
-    );
-    let disc = Rect::from_center_size(c, Vec2::splat(radius * 2.0));
-    p.gradient(
-        disc,
-        Corner::Capsule,
-        green.lerp(Color::WHITE, 0.18 * fade),
-        green,
-        vec2(0.3, 1.0),
-    );
-    p.stroke(disc, Corner::Capsule, 1.5, Color::white(0.34 * fade));
-
-    // Progress ring draws clockwise, then the checkmark sweeps in.
-    if ring > 0.01 && ring < 0.999 {
-        p.arc(
-            c,
-            radius + 9.0,
-            3.0,
-            -std::f32::consts::FRAC_PI_2,
-            std::f32::consts::TAU * ring,
-            Color::white(0.34 * (1.0 - ring)),
-            Color::white(0.85 * fade),
-        );
-    } else if ring >= 0.999 {
-        p.stroke(
-            Rect::from_center_size(c, Vec2::splat((radius + 9.0) * 2.0)),
-            Corner::Capsule,
-            2.0,
-            Color::white(0.55 * fade),
-        );
-    }
-
-    // Checkmark as two lines with eased ends.
-    let s = radius / 62.0;
-    let a = c + vec2(-25.0, 1.0) * s;
-    let b = c + vec2(-7.0, 19.0) * s;
-    let d = c + vec2(28.0, -17.0) * s;
-    let white = Color::WHITE.fade(fade);
-    if check > 0.01 {
-        let t1 = (check / 0.45).clamp(0.0, 1.0);
-        let mid = a.lerp(b, t1);
-        p.line(a, mid, 9.0 * s, white);
-        if check > 0.45 {
-            let t2 = ((check - 0.45) / 0.55).clamp(0.0, 1.0);
-            p.line(b, b.lerp(d, t2), 9.0 * s, white);
-        }
-    }
-
-    // Caption under the badge.
-    let base_y = c.y + radius + 34.0;
-    let title_r = Rect::from_center_size(vec2(c.x, base_y + title.size.y * 0.5), title.size);
-    let sub_r = Rect::from_center_size(
-        vec2(c.x, title_r.max.y + 8.0 + sub.size.y * 0.5),
-        sub.size,
-    );
-    p.text_centered(title_r, &title, Color::WHITE.fade(fade), 1.0);
-    p.text_centered(sub_r, &sub, Color::white(0.78 * fade), 1.0);
-    let _ = accent;
-}
-
-/// Small semibold label above a field, with an optional note at the right.
 fn field_label(ui: &mut Ui, text: &str, note: &str) {
     let w = ui.available_width();
     let l = ui.layout_text(text, &TextStyle::new(13.0).weight(Weight::Semibold));
@@ -1338,10 +1955,58 @@ fn field_label(ui: &mut Ui, text: &str, note: &str) {
     let mut p = ui.painter();
     p.text(vec2(r.min.x + 2.0, r.min.y), &l, c);
     p.text(
-        vec2(r.max.x - note_l.size.x - 2.0, r.min.y + (l.size.y - note_l.size.y) * 0.5),
+        vec2(
+            r.max.x - note_l.size.x - 2.0,
+            r.min.y + (l.size.y - note_l.size.y) * 0.5,
+        ),
         &note_l,
         c.fade(0.72),
     );
+}
+
+/// Parsed meaning of the link field, used for validation and sharing.
+enum LinkPreview {
+    /// A Mecta or Incy crypt1 envelope with its decoded destination.
+    Wrapped {
+        url: String,
+        name: String,
+        host: String,
+    },
+    /// A plain HTTP(S) subscription URL that can be encoded for sharing.
+    Direct { url: String },
+    /// A recognised envelope prefix with an invalid or damaged payload.
+    Invalid(&'static str),
+}
+
+impl LinkPreview {
+    fn target(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Wrapped { url, name, .. } => Some((url, name)),
+            Self::Direct { url } => Some((url, "")),
+            Self::Invalid(_) => None,
+        }
+    }
+}
+
+fn link_preview(input: &str) -> Option<LinkPreview> {
+    let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
+    match links::decode(input) {
+        Err(err) => Some(LinkPreview::Invalid(err)),
+        Ok(Some(link)) => {
+            let host = links::host(&link.url).unwrap_or("").to_string();
+            Some(LinkPreview::Wrapped {
+                url: link.url,
+                name: link.name,
+                host,
+            })
+        }
+        Ok(None) => links::host(input).map(|_| LinkPreview::Direct {
+            url: input.to_string(),
+        }),
+    }
 }
 
 /// Bottom sheet for adding or editing a subscription. Called every frame.
@@ -1349,21 +2014,36 @@ pub fn editor_sheet(ctx: &mut Context, open: &mut bool, editor: &mut Editor) -> 
     let interactive = *open;
     let is_edit = editor.target.is_some();
     let mut outcome = EditorOutcome::None;
-    sheet(ctx, Id::new("subscription-editor"), open, 500.0, 392.0, |ui| {
-        ui.spacing = 8.0;
-        let dark = ui.surface.darkness() > 0.5;
-        let text_color = ui.surface.text_color();
-        let secondary = ui.surface.secondary_color();
-        ui.styled_text(
-            if is_edit {
-                tr("Изменить подписку", "Edit subscription")
-            } else {
-                tr("Новая подписка", "New subscription")
-            },
-            TextStyle::new(22.0).weight(Weight::Bold),
-            text_color,
-        );
-        ui.styled_text(
+    let height: f32 = if matches!(
+        link_preview(&editor.url),
+        Some(LinkPreview::Wrapped { .. } | LinkPreview::Direct { .. })
+    ) {
+        532.0
+    } else {
+        428.0
+    };
+    let height = height.min((ctx.screen.height() - 28.0).max(280.0));
+    sheet(
+        ctx,
+        Id::new("subscription-editor"),
+        open,
+        526.0,
+        height,
+        |ui| {
+            ui.spacing = 8.0;
+            let dark = ui.surface.darkness() > 0.5;
+            let text_color = ui.surface.text_color();
+            let secondary = ui.surface.secondary_color();
+            ui.styled_text(
+                if is_edit {
+                    tr("Изменить подписку", "Edit subscription")
+                } else {
+                    tr("Новая подписка", "New subscription")
+                },
+                TextStyle::new(22.0).weight(Weight::Bold),
+                text_color,
+            );
+            ui.styled_text(
             if is_edit {
                 tr(
                     "Обновите название или ссылку — изменения применятся сразу.",
@@ -1371,82 +2051,181 @@ pub fn editor_sheet(ctx: &mut Context, open: &mut bool, editor: &mut Editor) -> 
                 )
             } else {
                 tr(
-                    "Вставьте ссылку на подписку или текст конфигурации. Название можно придумать своё.",
-                    "Paste a subscription link or configuration text. You can make up your own name.",
+                    "Вставьте ссылку на подписку, Mecta или Incy, либо текст конфигурации. Название можно придумать своё.",
+                    "Paste a subscription link, a Mecta or Incy link, or configuration text. You can make up your own name.",
                 )
             },
             TextStyle::new(13.5),
             secondary,
         );
-        ui.space(8.0);
-        field_label(ui, tr("Название", "Name"), tr("необязательно", "optional"));
-        ui.add(TextEdit::new(&mut editor.name).hint(tr("Например, «Домашняя»", "For example, “Home”")));
-        ui.space(4.0);
-        field_label(
-            ui,
-            tr("Ссылка или конфигурация", "Link or configuration"),
-            tr("обязательно", "required"),
-        );
-        let url_resp = ui.add(
-            TextEdit::new(&mut editor.url)
-                .hint("https://example.com/subscribe")
-                .icon(Icon::Link),
-        );
-        if url_resp.changed() {
-            editor.show_error = false;
-        }
-        if editor.show_error && editor.url.trim().is_empty() {
-            let danger = if dark { Color::hex(0xFF6B60) } else { Color::hex(0xD70015) };
-            ui.space(2.0);
-            ui.styled_text(
-                tr(
-                    "Укажите ссылку или конфигурацию, чтобы сохранить подписку.",
-                    "Enter a link or configuration to save the subscription.",
-                ),
-                TextStyle::new(13.0).weight(Weight::Medium),
-                danger,
+            ui.space(8.0);
+            field_label(ui, tr("Название", "Name"), tr("необязательно", "optional"));
+            let w = ui.available_width();
+            let name = ui.add(
+                TextEdit::new(&mut editor.name)
+                    .width(w)
+                    .hint(tr("Например, «Домашняя»", "For example, “Home”")),
             );
-        } else {
-            ui.space(2.0);
-            ui.styled_text(
-                tr(
-                    "Если название оставить пустым, оно возьмётся из адреса ссылки.",
-                    "If the name is left empty, it will be taken from the link address.",
-                ),
-                TextStyle::new(12.5),
-                secondary.fade(0.85),
+            ui.ctx
+                .access_label(name.id, tr("Название подписки", "Subscription name"));
+            ui.space(4.0);
+            field_label(
+                ui,
+                tr("Ссылка или конфигурация", "Link or configuration"),
+                tr("обязательно", "required"),
             );
-        }
-
-        // Footer pinned to the bottom edge of the sheet.
-        let footer = Rect::from_min_size(
-            vec2(ui.max_rect.min.x, ui.max_rect.max.y - 38.0),
-            vec2(ui.max_rect.width(), 38.0),
-        );
-        ui.in_rect("editor-footer", footer, |ui| {
-            ui.horizontal_right(|ui| {
-                ui.spacing = 10.0;
-                if ui.add(GlassButton::new(tr("Отмена", "Cancel")).width(114.0)).clicked() && interactive {
-                    outcome = EditorOutcome::Cancel;
-                }
-                let label = if is_edit {
-                    tr("Сохранить", "Save")
+            let url_resp = ui.horizontal(|ui| {
+                ui.spacing = 8.0;
+                let field = TextEdit::new(&mut editor.url)
+                    .width(w - 44.0)
+                    .hint("https://example.com/subscribe")
+                    .icon(Icon::Link);
+                let r = ui.add(if editor.reveal {
+                    field
                 } else {
-                    tr("Добавить", "Add")
+                    field.password()
+                });
+                ui.ctx
+                    .access_label(r.id, tr("Ссылка или конфигурация", "Link or configuration"));
+                let label = if editor.reveal {
+                    tr("Скрыть ссылку", "Hide link")
+                } else {
+                    tr("Показать ссылку", "Show link")
                 };
-                if ui.add(GlassButton::new(label).prominent().width(158.0)).clicked()
-                    && interactive
-                {
-                    if editor.url.trim().is_empty() {
-                        editor.show_error = true;
-                        ui.ctx.request_relayout();
-                    } else {
-                        outcome = EditorOutcome::Save;
-                    }
+                let reveal = ui
+                    .add(GlassButton::icon_only(Icon::Eye))
+                    .on_hover_text(ui, label);
+                ui.ctx.access_label(reveal.id, label);
+                if reveal.clicked() && interactive {
+                    editor.reveal = !editor.reveal;
+                    ui.ctx.request_relayout();
                 }
+                r
             });
-        });
-    });
+            if url_resp.changed() {
+                editor.show_error = false;
+            }
+            let preview = link_preview(&editor.url);
+            let danger = if dark {
+                Color::hex(0xFF6B60)
+            } else {
+                Color::hex(0xD70015)
+            };
+            if editor.show_error && editor.url.trim().is_empty() {
+                ui.space(2.0);
+                ui.styled_text(
+                    tr(
+                        "Укажите ссылку или конфигурацию, чтобы сохранить подписку.",
+                        "Enter a link or configuration to save the subscription.",
+                    ),
+                    TextStyle::new(13.0).weight(Weight::Medium),
+                    danger,
+                );
+            } else if let Some(LinkPreview::Invalid(err)) = &preview {
+                ui.space(2.0);
+                ui.styled_text(err, TextStyle::new(13.0).weight(Weight::Medium), danger);
+            } else {
+                ui.space(2.0);
+                ui.styled_text(
+                    tr(
+                        "Если название оставить пустым, оно возьмётся из адреса или ссылки Mecta / Incy.",
+                        "If the name is left empty, it will be taken from the address or Mecta / Incy link.",
+                    ),
+                    TextStyle::new(12.5),
+                    secondary.fade(0.85),
+                );
+            }
+            if let Some(LinkPreview::Wrapped { name, host, .. }) = &preview {
+                ui.space(2.0);
+                let summary = if name.is_empty() {
+                    if i18n::is_english() {
+                        format!("Decoded link: {host}")
+                    } else {
+                        format!("Ссылка распознана: {host}")
+                    }
+                } else if i18n::is_english() {
+                    format!("Decoded link: {} · {host}", short(name, 28))
+                } else {
+                    format!("Ссылка распознана: {} · {host}", short(name, 28))
+                };
+                ui.styled_text(&summary, TextStyle::new(12.5), secondary.fade(0.9));
+            }
+            if let Some((target, embedded)) = preview.as_ref().and_then(LinkPreview::target) {
+                ui.space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing = 8.0;
+                    for (scheme, label, notice) in [
+                        (
+                            Scheme::Mecta,
+                            tr("Скопировать Mecta", "Copy Mecta"),
+                            tr("Ссылка Mecta скопирована", "Mecta link copied"),
+                        ),
+                        (
+                            Scheme::Incy,
+                            tr("Скопировать Incy", "Copy Incy"),
+                            tr("Ссылка Incy скопирована", "Incy link copied"),
+                        ),
+                    ] {
+                        if ui
+                            .add(GlassButton::new(label).icon(Icon::Copy).small())
+                            .clicked()
+                            && interactive
+                        {
+                            let draft = editor.name.trim();
+                            let name = if draft.is_empty() { embedded } else { draft };
+                            match links::encode(target, name, scheme) {
+                                Ok(link) => {
+                                    ui.ctx.copy_text(link);
+                                    ui.ctx.notify(Some(Icon::Check), notice);
+                                }
+                                Err(err) => {
+                                    ui.ctx.notify(Some(Icon::Warning), err);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Footer pinned to the bottom edge of the sheet.
+            let footer = Rect::from_min_size(
+                vec2(ui.max_rect.min.x, ui.max_rect.max.y - 38.0),
+                vec2(ui.max_rect.width(), 38.0),
+            );
+            ui.in_rect("editor-footer", footer, |ui| {
+                ui.horizontal_right(|ui| {
+                    ui.spacing = 10.0;
+                    if ui
+                        .add(GlassButton::new(tr("Отмена", "Cancel")).width(114.0))
+                        .clicked()
+                        && interactive
+                    {
+                        outcome = EditorOutcome::Cancel;
+                    }
+                    let label = if is_edit {
+                        tr("Сохранить", "Save")
+                    } else {
+                        tr("Добавить", "Add")
+                    };
+                    if ui
+                        .add(GlassButton::new(label).prominent().width(158.0))
+                        .clicked()
+                        && interactive
+                    {
+                        if editor.url.trim().is_empty() {
+                            editor.show_error = true;
+                            ui.ctx.request_relayout();
+                        } else if let Some(LinkPreview::Invalid(err)) = &preview {
+                            ui.ctx.notify(Some(Icon::Warning), *err);
+                            ui.ctx.request_relayout();
+                        } else {
+                            outcome = EditorOutcome::Save;
+                        }
+                    }
+                });
+            });
+        },
+    );
     if outcome != EditorOutcome::None {
         *open = false;
     }

@@ -1,81 +1,59 @@
+# Mecta
 
-# MECTA
+![Mecta](banner.png)
 
-<div align="center">
+Mecta is a native Rust desktop client for managing subscriptions, profiles and local sing-box or Xray sessions. It renders with Rust Glass and wgpu. The interface is available in Russian and English.
 
-<img src="https://github.com/na-raika/Mecta/blob/main/banner.png" width="100%" alt="MECTA Banner">
+## Getting started
 
-### Your traffic. Your rules.
+Build with a recent stable Rust toolchain supporting edition 2024. Windows builds require the MSVC C++ build tools. Linux needs a working desktop session and a compatible graphics driver.
 
-A modern VPN client. No drama, just connection.
+```sh
+cargo build --release --locked
+cargo run --release --locked
+```
 
-</div>
+The client can open without a core. Connecting and measuring latency require the selected core. Place trusted binaries in the application's configuration directory under `bin`, alongside the executable under `bin`, or on `PATH`. Explicit paths can be set with `MECTA_SINGBOX_BIN` and `MECTA_XRAY_BIN`. See [engine discovery](src/runtime.rs) for platform fallbacks. A Windows provisioning script is available at [scripts/get-engines.ps1](scripts/get-engines.ps1).
 
----
+On first launch choose Simple or Pro and name your profile. Add a subscription or a share link. Click the current server card or press **Ctrl+F** to search and switch servers. Once a subscription exists, both layouts expose the connection mode. Pro also exposes the engine, DNS and port controls. The default local proxy does not change system routing.
 
-## About
+On Linux and Windows Mecta adds a system tray icon. Closing the window hides it to the tray instead of exiting. A left click toggles the window. The tray menu opens Mecta, connects or disconnects, selects a server or country grouped by subscription, switches the mode, engine or DNS preset, toggles split tunneling, refreshes subscriptions and quits the application. Menu labels, checkmarks and the tooltip follow the interface language, current server and engine state. The Linux tray uses the pure-Rust StatusNotifierItem backend and needs a StatusNotifier host; no GTK or libappindicator libraries are required. Set `MECTA_NO_TRAY=1` to disable the tray and make closing the window exit.
 
-**MECTA** is a modern VPN client built around one simple idea: your connection should work the way you want it to.
+**Pro → Connection → Split tunneling** can route selected applications around the VPN (Bypass) or send only those applications through it (Only). Add a process name or full path to the list; the rule is written as Xray `process` or sing-box `process_name` / `process_path` routing on Windows and Linux. In Mixed and TUN modes it applies to all traffic from the process; in Proxy-only mode it applies to applications that use Mecta’s local proxy. Split tunneling is disabled until at least one application is listed, and the tray toggle mirrors that state.
 
+On Linux, TUN and Mixed use a transient systemd service. A graphical Polkit agent handles authorization according to local policy. The service runs under the caller’s user ID with only `CAP_NET_ADMIN`. The app does not collect a password. Use trusted binaries and a system with TUN support. There is no automatic privileged fallback on other Unix systems. See [the implementation report](OVERHAUL.md) for what was tested.
 
-With bullshit
+## Updating and testing servers
 
-## Features
+- **Refresh** reloads a subscription. **Refresh all** reloads each subscription in the active profile. A failed refresh keeps the last usable list.
+- **Ping** on a row tests just that server. In a group header it tests the subscription. **Ping all** tests the full active profile, including rows hidden by search. **Stop tests** cancels the batch.
+- Each check starts an isolated loopback HTTP proxy with the selected engine. It sends a warm-up GET and times a second GET through the same HTTP agent with Keep-Alive. The endpoint is `https://www.gstatic.com/generate_204`. Both replies must have status 204. The endpoint sees the proxy's egress IP. No subscription URL or installation ID is added to the requests.
+- Results show the last measurement in milliseconds. They include the route to the test endpoint and can change with network conditions. They do not measure throughput. An incompatible protocol, missing engine, or unavailable endpoint can prevent a measurement.
 
-| Feature | Description |
-|:--|:--|
-| **Traffic Replacement** | Take control of how your traffic is handled. |
-| **Auto Select** | Automatically find a suitable server. |
-| **Smart Routing** | Send traffic where it actually belongs. |
-| **Server Selection** | Pick your own way out. |
-| **Modern UI** | Clean, minimal and easy on the eyes. |
+## Subscription links
 
+The add/edit sheet accepts ordinary subscription addresses and configuration text, and also the encrypted `crypt1` envelopes used for sharing a subscription: `mecta://crypt1/...` for Mecta and `incy://crypt1/...` for INCY. The destination URL and optional display name are decoded before saving, so the same subscription refreshes normally afterwards. For a valid HTTP(S) address or envelope, the sheet can also copy the destination as either a Mecta or an Incy link.
 
-## Installation
+The envelope format is compatible with `@incy/link-encoder` 1.3.0. It uses AES-256-GCM with public key material shipped inside the clients, so it hides links from casual inspection and chat scanners rather than providing secrecy. The interoperability fixtures and MIT notice are in [assets/incy](assets/incy). Mecta links use `mecta://crypt1/` and share the same wire format.
 
-Not ready yet. Good things take time.
+## Appearance and layout
+
+**Settings → Effects** includes four color schemes, compact spacing, graphics quality and expandable sections for motion, materials, layout and theme transfer. Tab switches, section changes, selections, buttons and toasts move on springs. Switching between the dock and the left or right sidebar animates the sidebar, top bar, dock bar, page bounds and toasts together through the same springs, so moving from the dock to either sidebar side, or from one side to the other, is continuous. **Motion** lets you tune animation speed and spring bounce or turn spring animations off for instant state changes. The compact layout is the default. The narrow sidebar option is under Layout. **Settings → Appearance** offers theme, accent, accessibility and navigation options. **Background** supports images, solid colors and gradients. The server picker remembers provider order, alphabetical order or lowest measured delay first, within each subscription.
+
+## Storage
+
+`MECTA_CONFIG_DIR` overrides the settings directory. The defaults are `%APPDATA%\Mecta` on Windows, `~/Library/Application Support/Mecta` on macOS and `$XDG_CONFIG_HOME/mecta` or `~/.config/mecta` on Linux. Keep `config.json` and runtime files private. They can contain credentials. To share the visual style use **Settings → Effects → Copy**. The appearance code excludes profiles, subscription data and photo paths.
 
 ## Development
 
-MECTA is currently under active development.
-
-Expect new features, occasional bugs and the occasional questionable decision. That's part of the process.
-
-### Build from source (Windows x64)
-
-Requirements: Rust (MSVC toolchain + Visual Studio C++ Build Tools) and the engine binaries.
-
-```powershell
-# 1. Engine binaries into %APPDATA%\Mecta\bin (sing-box + Xray)
-powershell -ExecutionPolicy Bypass -File scripts\get-engines.ps1
-
-# 2. Build and run
-cargo run --release
-
-# binary: target\release\mecta.exe
+```sh
+cargo fmt --check
+cargo check --locked
+cargo clippy --locked --all-targets
+cargo test --locked
+cargo test --release --locked -- --ignored --test-threads=1 --nocapture
 ```
 
-Settings and subscriptions live in `%APPDATA%\Mecta\config.json`. On Windows, TUN mode needs Mecta started as administrator; proxy and mixed modes work without elevation.
+The last command needs a Vulkan-capable renderer, loopback sockets and both cores. Run the tests sequentially because rendering fixtures share a test configuration override. Generated images are under `target/mecta-tests/shots`. The [implementation report](OVERHAUL.md) describes the measurements and limitations.
 
-## Contributing
-
-Got an idea? Found something broken?
-
-Contributions, suggestions and pull requests are welcome.
-
-## License
-
-See [LICENSE](https://github.com/na-raika/Mecta/blob/main/LICENSE) for licensing information.
-
----
-
-<div align="center">
-
-### MECTA
-
-**With bullshit. Less control.**
-
-<sub>Made with questionable amounts of caffeine.</sub>
-
-</div>
->>>>>>> 83e52c1 (Update Mecta)
+See [LICENSE](LICENSE) and [LICENSES](LICENSES) for licensing information.

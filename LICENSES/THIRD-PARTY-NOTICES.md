@@ -18,6 +18,16 @@ IO Lumi acknowledges the work of these developers and respects the licensing ter
 
 Xray-core is distributed under its original license. Its copyright notices and license terms remain applicable.
 
+### @incy/link-encoder
+
+- Project: @incy/link-encoder
+- Version: 1.3.0
+- License: MIT
+- Copyright: 2026 INCY LLC
+- License text: `assets/incy/LICENSE`
+
+Mecta includes interoperability data and a compatible implementation of the public `crypt1` link envelope. The format is not intended to provide secrecy.
+
 ## 2. ADDITIONAL COMPONENTS
 
 Additional third-party libraries, frameworks, tools, and assets may be included in MECTA.

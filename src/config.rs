@@ -5,7 +5,7 @@ use std::net::{IpAddr, ToSocketAddrs};
 use serde_json::{Map, Value, json};
 
 use crate::i18n::{self, tr};
-use crate::state::{ConnectionPrefs, DnsMode, Engine, Server, ServerKind, Transport};
+use crate::state::{ConnectionPrefs, DnsMode, Engine, Server, ServerKind, SplitMode, Transport};
 
 /// Name of the TUN interface created by both engines.
 pub const TUN_NAME: &str = "mecta0";
@@ -25,17 +25,19 @@ pub fn resolve_server(server: &Server) -> Result<Server, String> {
     }
     let host = server.host.trim();
     if host.is_empty() {
-        return Err(tr("У сервера не указан адрес", "Server address is not specified").into());
+        return Err(tr(
+            "У сервера не указан адрес",
+            "Server address is not specified",
+        )
+        .into());
     }
-    let addrs = (host, server.port)
-        .to_socket_addrs()
-        .map_err(|err| {
-            if i18n::is_english() {
-                format!("Could not resolve server address \"{}\": {err}", host)
-            } else {
-                format!("Не удалось определить адрес сервера «{}»: {err}", host)
-            }
-        })?;
+    let addrs = (host, server.port).to_socket_addrs().map_err(|err| {
+        if i18n::is_english() {
+            format!("Could not resolve server address \"{}\": {err}", host)
+        } else {
+            format!("Не удалось определить адрес сервера «{}»: {err}", host)
+        }
+    })?;
     let mut ipv4 = None;
     let mut any = None;
     for addr in addrs {
@@ -51,15 +53,13 @@ pub fn resolve_server(server: &Server) -> Result<Server, String> {
             }
         }
     }
-    let ip = ipv4
-        .or(any)
-        .ok_or_else(|| {
-            if i18n::is_english() {
-                format!("Could not resolve server address \"{}\"", host)
-            } else {
-                format!("Не удалось определить адрес сервера «{}»", host)
-            }
-        })?;
+    let ip = ipv4.or(any).ok_or_else(|| {
+        if i18n::is_english() {
+            format!("Could not resolve server address \"{}\"", host)
+        } else {
+            format!("Не удалось определить адрес сервера «{}»", host)
+        }
+    })?;
     let mut resolved = server.clone();
     if resolved.sni.trim().is_empty() {
         resolved.sni = host.to_string();
@@ -94,7 +94,8 @@ pub fn generate_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value
         )
         .into());
     }
-    if prefs.dns == DnsMode::Custom && prefs.mode.uses_tun()
+    if prefs.dns == DnsMode::Custom
+        && prefs.mode.uses_tun()
         && prefs.dns_custom.trim().parse::<IpAddr>().is_err()
     {
         return Err(tr(
@@ -136,6 +137,82 @@ fn non_empty_path(path: &str) -> String {
     }
 }
 
+fn push_unique(list: &mut Vec<String>, value: String) {
+    if !value.is_empty() && !list.iter().any(|old| old.eq_ignore_ascii_case(&value)) {
+        list.push(value);
+    }
+}
+
+fn strip_exe(name: &str) -> &str {
+    let Some(suffix) = name.get(name.len().saturating_sub(4)..) else {
+        return name;
+    };
+    if name.len() > 4 && suffix.eq_ignore_ascii_case(".exe") {
+        &name[..name.len() - 4]
+    } else {
+        name
+    }
+}
+
+fn split_clean(target: &str) -> &str {
+    target.trim().trim_matches('"').trim_matches('\'').trim()
+}
+
+/// Process patterns understood by Xray's `process` rule: bare names (without
+/// `.exe`) or absolute paths with forward slashes. Works on Linux and Windows.
+fn split_xray_patterns(prefs: &ConnectionPrefs) -> Vec<String> {
+    let mut out = Vec::new();
+    if !prefs.split.is_active() {
+        return out;
+    }
+    for app in &prefs.split.apps {
+        let raw = split_clean(&app.target);
+        if raw.is_empty() {
+            continue;
+        }
+        if raw.contains('/') || raw.contains('\\') {
+            push_unique(&mut out, raw.replace('\\', "/"));
+        } else {
+            push_unique(&mut out, strip_exe(raw).to_string());
+        }
+    }
+    out
+}
+
+/// Process names and paths for sing-box. On Windows both slash variants are
+/// included so paths typed with either separator match the running process.
+fn split_sing_box_patterns(prefs: &ConnectionPrefs) -> (Vec<String>, Vec<String>) {
+    let mut names = Vec::new();
+    let mut paths = Vec::new();
+    if !prefs.split.is_active() {
+        return (names, paths);
+    }
+    for app in &prefs.split.apps {
+        let raw = split_clean(&app.target);
+        if raw.is_empty() {
+            continue;
+        }
+        if raw.contains('/') || raw.contains('\\') {
+            let slash = raw.replace('\\', "/");
+            if cfg!(windows) {
+                push_unique(&mut paths, slash.replace('/', "\\"));
+                push_unique(&mut paths, slash);
+            } else {
+                push_unique(&mut paths, raw.to_string());
+            }
+        } else {
+            let stripped = strip_exe(raw);
+            push_unique(&mut names, raw.to_string());
+            if stripped != raw {
+                push_unique(&mut names, stripped.to_string());
+            } else if cfg!(windows) {
+                push_unique(&mut names, format!("{raw}.exe"));
+            }
+        }
+    }
+    (names, paths)
+}
+
 // ---------------------------------------------------------------------------
 // Xray
 // ---------------------------------------------------------------------------
@@ -169,10 +246,10 @@ fn xray_stream_settings(server: &Server) -> Result<Value, String> {
     if server.reality {
         if server.public_key.trim().is_empty() {
             return Err(tr(
-            "В ссылке Reality не указан публичный ключ (pbk)",
-            "The Reality link does not specify a public key (pbk)",
-        )
-        .into());
+                "В ссылке Reality не указан публичный ключ (pbk)",
+                "The Reality link does not specify a public key (pbk)",
+            )
+            .into());
         }
         let fingerprint = if server.fingerprint.trim().is_empty() {
             "chrome"
@@ -242,14 +319,13 @@ fn xray_stream_settings(server: &Server) -> Result<Value, String> {
             http.insert("mode".into(), json!(mode));
             let extra = server.xhttp_extra.trim();
             if !extra.is_empty() {
-                let parsed: Value = serde_json::from_str(extra)
-                    .map_err(|err| {
-                        if i18n::is_english() {
-                            format!("Invalid XHTTP extra parameter: {err}")
-                        } else {
-                            format!("Некорректный параметр extra для XHTTP: {err}")
-                        }
-                    })?;
+                let parsed: Value = serde_json::from_str(extra).map_err(|err| {
+                    if i18n::is_english() {
+                        format!("Invalid XHTTP extra parameter: {err}")
+                    } else {
+                        format!("Некорректный параметр extra для XHTTP: {err}")
+                    }
+                })?;
                 if !parsed.is_object() {
                     return Err(tr(
                         "Параметр extra для XHTTP должен быть JSON-объектом",
@@ -323,25 +399,21 @@ fn xray_settings(server: &Server) -> Result<Value, String> {
                 "password": server.password
             }]
         })),
-        ServerKind::Hysteria2 => Err(
-            tr(
-                "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер.",
-                "The Xray engine does not support Hysteria2. Choose sing-box or another server.",
-            )
-            .into(),
-        ),
+        ServerKind::Hysteria2 => Err(tr(
+            "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер.",
+            "The Xray engine does not support Hysteria2. Choose sing-box or another server.",
+        )
+        .into()),
     }
 }
 
 fn xray_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String> {
     if server.kind == ServerKind::Hysteria2 {
-        return Err(
-            tr(
-                "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер.",
-                "The Xray engine does not support Hysteria2. Choose sing-box or another server.",
-            )
-            .into(),
-        );
+        return Err(tr(
+            "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер.",
+            "The Xray engine does not support Hysteria2. Choose sing-box or another server.",
+        )
+        .into());
     }
     let mut inbounds = Vec::new();
     if prefs.mode.uses_tun() {
@@ -391,35 +463,63 @@ fn xray_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, String
         outbound.insert("streamSettings".into(), xray_stream_settings(server)?);
     }
 
+    let split_active = prefs.split.is_active();
+    let bypass = prefs.split.mode == SplitMode::Bypass;
+    let process_patterns = split_xray_patterns(prefs);
+
+    let mut outbounds = vec![Value::Object(outbound)];
+    if split_active {
+        outbounds.push(json!({
+            "tag": "direct", "protocol": "freedom", "settings": {}
+        }));
+    }
+
+    let mut rules = Vec::new();
+    if prefs.mode.uses_tun() {
+        rules.push(json!({
+            "type": "field", "inboundTag": ["dns-internal"], "outboundTag": "proxy"
+        }));
+        rules.push(json!({
+            "type": "field", "port": "53", "network": "tcp,udp",
+            "inboundTag": ["tun-in"], "outboundTag": "dns-out"
+        }));
+    }
+    if split_active && !process_patterns.is_empty() {
+        rules.push(json!({
+            "type": "field",
+            "process": process_patterns,
+            "network": "tcp,udp",
+            "outboundTag": if bypass { "direct" } else { "proxy" }
+        }));
+    }
+    rules.push(json!({
+        "type": "field",
+        "network": "tcp,udp",
+        "outboundTag": if split_active && !bypass { "direct" } else { "proxy" }
+    }));
+
     let mut root = json!({
         "log": { "loglevel": "warning" },
         "inbounds": inbounds,
-        "outbounds": [Value::Object(outbound)],
+        "outbounds": outbounds,
         "routing": {
             "domainStrategy": "AsIs",
-            "rules": [{
-                "type": "field", "network": "tcp,udp", "outboundTag": "proxy"
-            }]
+            "rules": rules
         }
     });
     if prefs.mode.uses_tun() {
         let resolver = prefs.dns_server();
         let host = if resolver.parse::<std::net::Ipv6Addr>().is_ok() {
             format!("[{resolver}]")
-        } else { resolver };
+        } else {
+            resolver
+        };
         root["dns"] = json!({
             "tag": "dns-internal",
             "servers": [format!("https://{host}/dns-query")]
         });
         root["outbounds"].as_array_mut().unwrap().push(json!({
             "tag": "dns-out", "protocol": "dns", "settings": {}
-        }));
-        root["routing"]["rules"].as_array_mut().unwrap().insert(0, json!({
-            "type": "field", "port": "53", "network": "tcp,udp",
-            "inboundTag": ["tun-in"], "outboundTag": "dns-out"
-        }));
-        root["routing"]["rules"].as_array_mut().unwrap().insert(0, json!({
-            "type": "field", "inboundTag": ["dns-internal"], "outboundTag": "proxy"
         }));
     }
     Ok(root)
@@ -446,13 +546,11 @@ fn sing_box_transport(server: &Server) -> Result<Option<Value>, String> {
             "type": "grpc",
             "service_name": server.service_name.trim()
         }))),
-        Transport::Xhttp => Err(
-            tr(
-                "Движок sing-box не поддерживает транспорт XHTTP. Выберите Xray.",
-                "The sing-box engine does not support the XHTTP transport. Choose Xray.",
-            )
-            .into(),
-        ),
+        Transport::Xhttp => Err(tr(
+            "Движок sing-box не поддерживает транспорт XHTTP. Выберите Xray.",
+            "The sing-box engine does not support the XHTTP transport. Choose Xray.",
+        )
+        .into()),
         Transport::Http => {
             let mut transport = Map::new();
             transport.insert("type".into(), json!("http"));
@@ -491,10 +589,10 @@ fn sing_box_tls(server: &Server, force_enabled: bool) -> Result<Option<Value>, S
     if server.reality {
         if server.public_key.trim().is_empty() {
             return Err(tr(
-            "В ссылке Reality не указан публичный ключ (pbk)",
-            "The Reality link does not specify a public key (pbk)",
-        )
-        .into());
+                "В ссылке Reality не указан публичный ключ (pbk)",
+                "The Reality link does not specify a public key (pbk)",
+            )
+            .into());
         }
         let fingerprint = if server.fingerprint.trim().is_empty() {
             "chrome"
@@ -627,10 +725,17 @@ fn sing_box_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, St
         }));
     }
     let outbound = sing_box_outbound(server)?;
+    let split_active = prefs.split.is_active();
+    let bypass = prefs.split.mode == SplitMode::Bypass;
+    let (split_names, split_paths) = split_sing_box_patterns(prefs);
+    let mut outbounds = vec![outbound];
+    if split_active {
+        outbounds.push(json!({ "type": "direct", "tag": "direct" }));
+    }
     let mut root = Map::new();
     root.insert("log".into(), json!({ "level": "warn" }));
     root.insert("inbounds".into(), Value::Array(inbounds));
-    root.insert("outbounds".into(), json!([outbound]));
+    root.insert("outbounds".into(), Value::Array(outbounds));
     if prefs.mode.uses_tun() {
         // Send DNS queries through the proxy instead of letting sing-box's
         // auto_route rule bypass them to the local resolver. The resolver is
@@ -647,18 +752,45 @@ fn sing_box_config(server: &Server, prefs: &ConnectionPrefs) -> Result<Value, St
                 }]
             }),
         );
-        root.insert(
-            "route".into(),
-            json!({
-                "auto_detect_interface": true,
-                "final": "proxy",
-                "default_domain_resolver": "dns-proxy",
-                "rules": [{
-                    "action": "hijack-dns",
-                    "protocol": "dns"
-                }]
+    }
+    if prefs.mode.uses_tun() || split_active {
+        let mut rules = Vec::new();
+        if prefs.mode.uses_tun() {
+            rules.push(json!({
+                "action": "hijack-dns",
+                "protocol": "dns"
+            }));
+        }
+        if split_active {
+            let outbound = if bypass { "direct" } else { "proxy" };
+            if !split_names.is_empty() {
+                rules.push(json!({
+                    "process_name": split_names,
+                    "outbound": outbound
+                }));
+            }
+            if !split_paths.is_empty() {
+                rules.push(json!({
+                    "process_path": split_paths,
+                    "outbound": outbound
+                }));
+            }
+        }
+        let mut route = Map::new();
+        if prefs.mode.uses_tun() {
+            route.insert("auto_detect_interface".into(), json!(true));
+            route.insert("default_domain_resolver".into(), json!("dns-proxy"));
+        }
+        route.insert(
+            "final".into(),
+            json!(if split_active && !bypass {
+                "direct"
+            } else {
+                "proxy"
             }),
         );
+        route.insert("rules".into(), Value::Array(rules));
+        root.insert("route".into(), Value::Object(route));
     }
     Ok(Value::Object(root))
 }
@@ -719,7 +851,10 @@ pub fn proxy_hint(prefs: &ConnectionPrefs) -> String {
 mod tests {
     use super::*;
     use crate::state::config_dir;
-    use crate::state::{ConnectionMode, ConnectionPrefs, Engine, ServerKind, Transport};
+    use crate::state::{
+        ConnectionMode, ConnectionPrefs, Engine, ServerKind, SplitApp, SplitMode, SplitTunnel,
+        Transport,
+    };
     use std::fs;
     use std::path::PathBuf;
     use std::process::Command;
@@ -882,9 +1017,13 @@ mod tests {
         fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         let n = NEXT_FILE.fetch_add(1, Ordering::SeqCst);
         let path = dir.join(format!("config-{n}.json"));
-        fs::write(&path, serde_json::to_vec_pretty(config).unwrap()).map_err(|err| err.to_string())?;
+        fs::write(&path, serde_json::to_vec_pretty(config).unwrap())
+            .map_err(|err| err.to_string())?;
         let output = match engine {
-            Engine::Xray => Command::new(bin).args(["run", "-test", "-c"]).arg(&path).output(),
+            Engine::Xray => Command::new(bin)
+                .args(["run", "-test", "-c"])
+                .arg(&path)
+                .output(),
             Engine::SingBox => Command::new(bin).args(["check", "-c"]).arg(&path).output(),
         }
         .map_err(|err| err.to_string())?;
@@ -915,7 +1054,8 @@ mod tests {
                     ..ConnectionPrefs::default()
                 };
                 let config = generate_config(&server, &prefs).unwrap();
-                validate(Engine::Xray, &config).unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
+                validate(Engine::Xray, &config)
+                    .unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
             }
         }
     }
@@ -931,7 +1071,8 @@ mod tests {
                     ..ConnectionPrefs::default()
                 };
                 let config = generate_config(&server, &prefs).unwrap();
-                validate(Engine::SingBox, &config).unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
+                validate(Engine::SingBox, &config)
+                    .unwrap_or_else(|err| panic!("{} {mode:?}: {err}", server.name));
             }
         }
     }
@@ -954,7 +1095,7 @@ mod tests {
                 engine: Engine::Xray,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
-..ConnectionPrefs::default()
+                ..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -963,7 +1104,10 @@ mod tests {
         assert_eq!(stream["xhttpSettings"]["path"], "/x");
         assert_eq!(stream["xhttpSettings"]["host"], "example.com");
         assert_eq!(stream["xhttpSettings"]["mode"], "stream-one");
-        assert_eq!(stream["xhttpSettings"]["extra"]["xPaddingBytes"], "100-1000");
+        assert_eq!(
+            stream["xhttpSettings"]["extra"]["xPaddingBytes"],
+            "100-1000"
+        );
         assert!(stream.get("httpSettings").is_none());
         validate(Engine::Xray, &xray).unwrap();
 
@@ -973,7 +1117,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
-..ConnectionPrefs::default()
+                ..ConnectionPrefs::default()
             },
         );
         assert!(sing_box.is_err());
@@ -989,11 +1133,14 @@ mod tests {
                 engine: Engine::Xray,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
-..ConnectionPrefs::default()
+                ..ConnectionPrefs::default()
             },
         )
         .unwrap();
-        assert_eq!(xray_h2["outbounds"][0]["streamSettings"]["network"], "xhttp");
+        assert_eq!(
+            xray_h2["outbounds"][0]["streamSettings"]["network"],
+            "xhttp"
+        );
         validate(Engine::Xray, &xray_h2).unwrap();
         let sb_h2 = generate_config(
             &http,
@@ -1001,7 +1148,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
-..ConnectionPrefs::default()
+                ..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -1016,7 +1163,7 @@ mod tests {
                 engine: Engine::Xray,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
-..ConnectionPrefs::default()
+                ..ConnectionPrefs::default()
             },
         )
         .unwrap_err();
@@ -1032,7 +1179,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Tun,
                 port: 17890,
-..ConnectionPrefs::default()
+                ..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -1047,7 +1194,7 @@ mod tests {
                 engine: Engine::SingBox,
                 mode: ConnectionMode::Proxy,
                 port: 17890,
-..ConnectionPrefs::default()
+                ..ConnectionPrefs::default()
             },
         )
         .unwrap();
@@ -1056,13 +1203,16 @@ mod tests {
 
     #[test]
     fn xray_rejects_hysteria2() {
-        let hy2 = sample_servers().into_iter().find(|s| s.kind == ServerKind::Hysteria2).unwrap();
+        let hy2 = sample_servers()
+            .into_iter()
+            .find(|s| s.kind == ServerKind::Hysteria2)
+            .unwrap();
         let prefs = ConnectionPrefs {
             engine: Engine::Xray,
             mode: ConnectionMode::Proxy,
             port: 17890,
-                ..ConnectionPrefs::default()
-            };
+            ..ConnectionPrefs::default()
+        };
         assert!(generate_config(&hy2, &prefs).is_err());
     }
 
@@ -1073,20 +1223,20 @@ mod tests {
             engine: Engine::Xray,
             mode: ConnectionMode::Proxy,
             port: 17890,
-                ..ConnectionPrefs::default()
-            };
+            ..ConnectionPrefs::default()
+        };
         let tun = ConnectionPrefs {
             engine: Engine::Xray,
             mode: ConnectionMode::Tun,
             port: 17890,
-                ..ConnectionPrefs::default()
-            };
+            ..ConnectionPrefs::default()
+        };
         let mixed = ConnectionPrefs {
             engine: Engine::Xray,
             mode: ConnectionMode::Mixed,
             port: 17890,
-                ..ConnectionPrefs::default()
-            };
+            ..ConnectionPrefs::default()
+        };
         let x_proxy = generate_config(&server, &proxy).unwrap();
         let x_tun = generate_config(&server, &tun).unwrap();
         let x_mixed = generate_config(&server, &mixed).unwrap();
@@ -1149,6 +1299,180 @@ mod tests {
     }
 
     #[test]
+    fn split_process_patterns_cover_names_and_paths() {
+        let prefs = ConnectionPrefs {
+            split: SplitTunnel {
+                enabled: true,
+                mode: SplitMode::Bypass,
+                apps: vec![
+                    SplitApp {
+                        id: 1,
+                        target: "Telegram.exe".into(),
+                    },
+                    SplitApp {
+                        id: 2,
+                        target: "  \"firefox\" ".into(),
+                    },
+                    SplitApp {
+                        id: 3,
+                        target: "C:\\Program Files\\App\\app.exe".into(),
+                    },
+                ],
+            },
+            ..ConnectionPrefs::default()
+        };
+        let xray = split_xray_patterns(&prefs);
+        assert_eq!(
+            xray,
+            vec![
+                "Telegram".to_string(),
+                "firefox".to_string(),
+                "C:/Program Files/App/app.exe".to_string()
+            ]
+        );
+        let (names, paths) = split_sing_box_patterns(&prefs);
+        assert_eq!(
+            names,
+            vec![
+                "Telegram.exe".to_string(),
+                "Telegram".to_string(),
+                "firefox".to_string()
+            ]
+        );
+        if cfg!(windows) {
+            assert!(paths.iter().any(|p| p == "C:\\Program Files\\App\\app.exe"));
+            assert!(paths.iter().any(|p| p == "C:/Program Files/App/app.exe"));
+        } else {
+            assert_eq!(paths, vec!["C:\\Program Files\\App\\app.exe".to_string()]);
+        }
+
+        let mut disabled = prefs.clone();
+        disabled.split.enabled = false;
+        assert!(split_xray_patterns(&disabled).is_empty());
+        let (names, paths) = split_sing_box_patterns(&disabled);
+        assert!(names.is_empty() && paths.is_empty());
+    }
+
+    #[test]
+    fn split_tunnel_routing_rules_and_engine_validation() {
+        let server = vless(Transport::Tcp);
+        let split = SplitTunnel {
+            enabled: true,
+            mode: SplitMode::Bypass,
+            apps: vec![
+                SplitApp {
+                    id: 1,
+                    target: "firefox".into(),
+                },
+                SplitApp {
+                    id: 2,
+                    target: "C:\\Tools\\app.exe".into(),
+                },
+            ],
+        };
+        for engine in [Engine::Xray, Engine::SingBox] {
+            for mode in ConnectionMode::ALL {
+                for split_mode in SplitMode::ALL {
+                    let prefs = ConnectionPrefs {
+                        engine,
+                        mode,
+                        port: 17890,
+                        split: SplitTunnel {
+                            mode: split_mode,
+                            ..split.clone()
+                        },
+                        ..ConnectionPrefs::default()
+                    };
+                    let config = generate_config(&server, &prefs).unwrap();
+                    validate(engine, &config)
+                        .unwrap_or_else(|err| panic!("{engine:?} {mode:?} {split_mode:?}: {err}"));
+                    match engine {
+                        Engine::Xray => {
+                            let rules = config["routing"]["rules"].as_array().unwrap();
+                            let process_rule = rules
+                                .iter()
+                                .find(|rule| rule.get("process").is_some())
+                                .expect("xray process rule");
+                            assert_eq!(
+                                process_rule["outboundTag"],
+                                if split_mode == SplitMode::Bypass {
+                                    "direct"
+                                } else {
+                                    "proxy"
+                                }
+                            );
+                            assert_eq!(
+                                process_rule["process"],
+                                json!(["firefox", "C:/Tools/app.exe"])
+                            );
+                            let last = rules.last().unwrap();
+                            assert_eq!(
+                                last["outboundTag"],
+                                if split_mode == SplitMode::Bypass {
+                                    "proxy"
+                                } else {
+                                    "direct"
+                                }
+                            );
+                        }
+                        Engine::SingBox => {
+                            let rules = config["route"]["rules"].as_array().unwrap();
+                            let by_name = rules
+                                .iter()
+                                .find(|rule| rule.get("process_name").is_some())
+                                .expect("sing-box process_name rule");
+                            let by_path = rules
+                                .iter()
+                                .find(|rule| rule.get("process_path").is_some())
+                                .expect("sing-box process_path rule");
+                            let expected = if split_mode == SplitMode::Bypass {
+                                "direct"
+                            } else {
+                                "proxy"
+                            };
+                            assert_eq!(by_name["outbound"], expected);
+                            assert_eq!(by_path["outbound"], expected);
+                            assert!(
+                                by_name["process_name"]
+                                    .as_array()
+                                    .unwrap()
+                                    .contains(&json!("firefox"))
+                            );
+                            assert_eq!(
+                                config["route"]["final"],
+                                if split_mode == SplitMode::Bypass {
+                                    "proxy"
+                                } else {
+                                    "direct"
+                                }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Without split tunneling the generated routing stays as before.
+        let plain = ConnectionPrefs {
+            engine: Engine::SingBox,
+            mode: ConnectionMode::Proxy,
+            port: 17890,
+            ..ConnectionPrefs::default()
+        };
+        let config = generate_config(&server, &plain).unwrap();
+        assert!(config.get("route").is_none());
+        let xray = ConnectionPrefs {
+            engine: Engine::Xray,
+            mode: ConnectionMode::Proxy,
+            port: 17890,
+            ..ConnectionPrefs::default()
+        };
+        let config = generate_config(&server, &xray).unwrap();
+        assert_eq!(config["routing"]["rules"].as_array().unwrap().len(), 1);
+        assert_eq!(config["outbounds"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn reality_requires_public_key() {
         let mut server = vless(Transport::Tcp);
         server.public_key.clear();
@@ -1156,8 +1480,8 @@ mod tests {
             engine: Engine::SingBox,
             mode: ConnectionMode::Proxy,
             port: 17890,
-                ..ConnectionPrefs::default()
-            };
+            ..ConnectionPrefs::default()
+        };
         assert!(generate_config(&server, &prefs).is_err());
     }
 
@@ -1177,16 +1501,24 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod release_tests {
     use super::*;
     #[test]
     fn xray_tun_routes_dns_to_proxy() {
-        let server = Server { kind: ServerKind::Vless, host: "192.0.2.1".into(),
-            port: 443, uuid: "test-id".into(), ..Default::default() };
-        let prefs = ConnectionPrefs { engine: Engine::Xray,
-            mode: crate::state::ConnectionMode::Tun, dns: DnsMode::Quad9, ..Default::default() };
+        let server = Server {
+            kind: ServerKind::Vless,
+            host: "192.0.2.1".into(),
+            port: 443,
+            uuid: "test-id".into(),
+            ..Default::default()
+        };
+        let prefs = ConnectionPrefs {
+            engine: Engine::Xray,
+            mode: crate::state::ConnectionMode::Tun,
+            dns: DnsMode::Quad9,
+            ..Default::default()
+        };
         let config = generate_config(&server, &prefs).unwrap();
         assert_eq!(config["dns"]["servers"][0], "https://9.9.9.9/dns-query");
         assert_eq!(config["routing"]["rules"][0]["outboundTag"], "proxy");

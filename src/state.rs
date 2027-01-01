@@ -172,9 +172,12 @@ impl Server {
         }
     }
 
-    /// Key used to keep the selected server across subscription refreshes.
-    pub fn match_key(&self) -> (ServerKind, String, u16, String) {
-        (self.kind, self.host.to_ascii_lowercase(), self.port, self.name.clone())
+    /// Keep the selection across refreshes without copying names or hosts.
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.port == other.port
+            && self.host.eq_ignore_ascii_case(&other.host)
+            && self.name == other.name
     }
 
     /// Template entries used by providers when a plan has no real servers
@@ -321,6 +324,141 @@ impl ConnectionMode {
     }
 }
 
+/// How selected applications are routed by split tunneling.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitMode {
+    /// Selected applications bypass the VPN and connect directly.
+    #[default]
+    Bypass,
+    /// Only selected applications use the VPN; everything else goes directly.
+    Only,
+}
+
+impl SplitMode {
+    /// Modes in the order they appear in the segmented control.
+    pub const ALL: [SplitMode; 2] = [SplitMode::Bypass, SplitMode::Only];
+
+    /// Labels for [`SplitMode::ALL`] in the active language.
+    pub fn localized_labels() -> [&'static str; 2] {
+        [
+            tr("Выбранные — напрямую", "Selected — direct"),
+            tr("Только выбранные — VPN", "Only selected — VPN"),
+        ]
+    }
+
+    /// Index of this mode in [`SplitMode::ALL`].
+    pub fn index(self) -> usize {
+        match self {
+            SplitMode::Bypass => 0,
+            SplitMode::Only => 1,
+        }
+    }
+
+    /// Mode at `index`, falling back to bypassing the VPN for listed apps.
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+}
+
+/// One application handled by split tunneling.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SplitApp {
+    /// Stable identifier for UI lists.
+    pub id: u64,
+    /// Executable name (`firefox`, `Telegram.exe`) or absolute path.
+    pub target: String,
+}
+
+/// Per-app split tunneling preferences stored in `config.json`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct SplitTunnel {
+    /// Whether the per-app rules are applied.
+    pub enabled: bool,
+    /// Whether listed applications bypass the VPN or are the only ones in it.
+    pub mode: SplitMode,
+    /// Applications matched by process name or executable path.
+    pub apps: Vec<SplitApp>,
+}
+
+impl SplitTunnel {
+    /// Maximum number of applications kept in the list.
+    pub const MAX_APPS: usize = 128;
+    /// Maximum length of one executable name or path.
+    pub const MAX_TARGET: usize = 512;
+
+    /// Whether there is at least one usable application rule.
+    pub fn is_active(&self) -> bool {
+        self.enabled
+            && self
+                .apps
+                .iter()
+                .any(|app| !clean_split_target(&app.target).is_empty())
+    }
+
+    /// Adds an application target. Returns false for empty duplicates.
+    pub fn add(&mut self, target: &str) -> bool {
+        let target = clean_split_target(target);
+        if target.is_empty()
+            || target.chars().count() > Self::MAX_TARGET
+            || self.apps.len() >= Self::MAX_APPS
+            || self
+                .apps
+                .iter()
+                .any(|app| app.target.eq_ignore_ascii_case(&target))
+        {
+            return false;
+        }
+        let id = self.apps.iter().map(|app| app.id).max().unwrap_or(0) + 1;
+        self.apps.push(SplitApp { id, target });
+        true
+    }
+
+    /// Removes the application with `id`.
+    pub fn remove(&mut self, id: u64) {
+        self.apps.retain(|app| app.id != id);
+    }
+
+    /// Trims entries, drops empty or duplicate rows and repairs ids.
+    fn normalize(&mut self) {
+        let mut apps: Vec<SplitApp> = Vec::new();
+        let mut next_id = 1u64;
+        for mut app in self.apps.drain(..) {
+            let target = clean_split_target(&app.target);
+            if target.is_empty()
+                || target.chars().count() > Self::MAX_TARGET
+                || apps
+                    .iter()
+                    .any(|old| old.target.eq_ignore_ascii_case(&target))
+                || apps.len() >= Self::MAX_APPS
+            {
+                continue;
+            }
+            if app.id == 0 || apps.iter().any(|old| old.id == app.id) {
+                while apps.iter().any(|old| old.id == next_id) {
+                    next_id += 1;
+                }
+                app.id = next_id;
+                next_id += 1;
+            }
+            app.target = target;
+            apps.push(app);
+        }
+        self.apps = apps;
+    }
+}
+
+fn clean_split_target(target: &str) -> String {
+    target
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string()
+}
+
 /// How much of the app the user wants to see. Chosen during onboarding and
 /// changeable later in Settings. The choice is global, while every profile
 /// keeps its own subscriptions, connection and DNS preferences.
@@ -340,13 +478,19 @@ impl Experience {
 
     /// Labels for [`Experience::ALL`] in the active language.
     pub fn localized_labels() -> [&'static str; 2] {
-        [tr("Простой", "Simple"), tr("Для профи", "Pro")]
+        [tr("Для новичков", "For beginners"), tr("Для профи", "Pro")]
     }
     /// One-line descriptions in the active language.
     pub fn localized_details() -> [&'static str; 2] {
         [
-            tr("Вставили ссылку — подключились. Только главное.", "Paste a link and connect. Just the essentials."),
-            tr("DNS, движок, режим, порт и тонкая настройка.", "DNS, engine, mode, port and fine tuning."),
+            tr(
+                "Вставьте ссылку и подключитесь — остальное Mecta настроит сама.",
+                "Paste a link and connect — Mecta sets up the rest.",
+            ),
+            tr(
+                "Движок, режим подключения, DNS, порт и раздельный туннель.",
+                "Engine, connection mode, DNS, port and split tunneling.",
+            ),
         ]
     }
 
@@ -443,6 +587,8 @@ pub struct ConnectionPrefs {
     pub dns: DnsMode,
     /// Host name or address for [`DnsMode::Custom`].
     pub dns_custom: String,
+    /// Per-application split tunneling rules.
+    pub split: SplitTunnel,
 }
 
 impl Default for ConnectionPrefs {
@@ -453,6 +599,7 @@ impl Default for ConnectionPrefs {
             port: DEFAULT_PORT,
             dns: DnsMode::Proxy,
             dns_custom: String::new(),
+            split: SplitTunnel::default(),
         }
     }
 }
@@ -493,7 +640,11 @@ impl TileSize {
 
     /// Spoken names of the sizes in the active language.
     pub fn localized_names() -> [&'static str; 3] {
-        [tr("Обычный блок", "Standard block"), tr("Широкий блок", "Wide block"), tr("Большой блок", "Large block")]
+        [
+            tr("Обычный блок", "Standard block"),
+            tr("Широкий блок", "Wide block"),
+            tr("Большой блок", "Large block"),
+        ]
     }
 
     /// Index of this size in [`TileSize::ALL`].
@@ -504,7 +655,6 @@ impl TileSize {
             TileSize::Large => 2,
         }
     }
-
 }
 
 /// A subscription profile: a display name and a URL (or configuration text).
@@ -518,7 +668,10 @@ pub struct Subscription {
     pub url: String,
     /// Servers parsed from the last successful download.
     #[serde(default)]
-    pub servers: Vec<Server>,
+    pub servers: std::sync::Arc<Vec<Server>>,
+    /// UI-only metadata. Changing it must never restart the running engine.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub favorites: std::collections::BTreeSet<u64>,
     /// Selected server id inside [`Subscription::servers`].
     #[serde(default)]
     pub selected_server: Option<u64>,
@@ -542,18 +695,46 @@ where
 }
 
 impl Subscription {
-    /// Returns the selected server, falling back to the first one.
-    pub fn selected_server(&self) -> Option<&Server> {
-        let id = self.selected_server?;
-        self.servers
+    pub fn remap_favorites(&mut self, incoming: &[Server]) {
+        if self.favorites.is_empty() {
+            return;
+        }
+        let key = |s: &Server| {
+            (
+                s.kind.label(),
+                s.host.to_ascii_lowercase(),
+                s.port,
+                s.name.clone(),
+            )
+        };
+        let keys: HashSet<_> = self
+            .servers
             .iter()
-            .find(|s| s.id == id)
-            .or_else(|| self.servers.first())
+            .filter(|s| self.favorites.contains(&s.id))
+            .map(key)
+            .collect();
+        self.favorites = incoming
+            .iter()
+            .filter(|s| keys.contains(&key(s)))
+            .map(|s| s.id)
+            .collect();
     }
 
-    /// Name of the selected server, if any.
-    pub fn selected_server_name(&self) -> Option<&str> {
-        self.selected_server().map(|s| s.name.as_str())
+    pub fn selected_index(&self) -> Option<usize> {
+        let id = self.selected_server?;
+        let i = id.wrapping_sub(1) as usize;
+        if self.servers.get(i).is_some_and(|s| s.id == id) {
+            return Some(i);
+        }
+        self.servers
+            .iter()
+            .position(|s| s.id == id)
+            .or_else(|| (!self.servers.is_empty()).then_some(0))
+    }
+
+    /// Returns the selected server, falling back to the first on a stale id.
+    pub fn selected_server(&self) -> Option<&Server> {
+        self.servers.get(self.selected_index()?)
     }
 }
 
@@ -572,11 +753,19 @@ pub enum BackgroundMode {
 
 impl BackgroundMode {
     /// Modes in the order they appear in the segmented control.
-    pub const ALL: [BackgroundMode; 3] = [BackgroundMode::Gradient, BackgroundMode::Solid, BackgroundMode::Photo];
+    pub const ALL: [BackgroundMode; 3] = [
+        BackgroundMode::Gradient,
+        BackgroundMode::Solid,
+        BackgroundMode::Photo,
+    ];
 
     /// Labels for [`BackgroundMode::ALL`] in the active language.
     pub fn localized_labels() -> [&'static str; 3] {
-        [tr("Градиент", "Gradient"), tr("Однотонный", "Solid"), tr("Фото", "Photo")]
+        [
+            tr("Градиент", "Gradient"),
+            tr("Однотонный", "Solid"),
+            tr("Фото", "Photo"),
+        ]
     }
 
     /// Index of this mode in [`BackgroundMode::ALL`].
@@ -605,26 +794,128 @@ pub enum NavLayout {
     Dock,
 }
 
-impl NavLayout {
-    /// Layouts in the order offered in Settings.
-    pub const ALL: [NavLayout; 2] = [NavLayout::Dock, NavLayout::Sidebar];
+/// Glass material preset used for the interface surfaces.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialPreset {
+    /// Regular controls with thicker panels.
+    #[default]
+    Regular,
+    /// Thicker, softer glass everywhere.
+    Thick,
+    /// Clear glass with minimal blur.
+    Clear,
+    /// Lens material: sharp refraction with a dark edge and no blur.
+    Lens,
+}
 
-    /// Labels for [`NavLayout::ALL`] in the active language.
-    pub fn localized_labels() -> [&'static str; 2] {
-        [tr("Док", "Dock"), tr("Вертикально", "Vertical")]
+impl MaterialPreset {
+    /// Presets in the order they appear in Settings.
+    pub const ALL: [MaterialPreset; 4] = [
+        MaterialPreset::Regular,
+        MaterialPreset::Thick,
+        MaterialPreset::Clear,
+        MaterialPreset::Lens,
+    ];
+
+    /// Labels for [`MaterialPreset::ALL`] in the active language.
+    pub fn localized_labels() -> [&'static str; 4] {
+        [
+            tr("Стандарт", "Regular"),
+            tr("Плотный", "Thick"),
+            tr("Прозрачный", "Clear"),
+            tr("Линза", "Lens"),
+        ]
     }
 
-    /// Index of this layout in [`NavLayout::ALL`].
+    /// Index of this preset in [`MaterialPreset::ALL`].
     pub fn index(self) -> usize {
         match self {
-            NavLayout::Dock => 0,
-            NavLayout::Sidebar => 1,
+            MaterialPreset::Regular => 0,
+            MaterialPreset::Thick => 1,
+            MaterialPreset::Clear => 2,
+            MaterialPreset::Lens => 3,
         }
     }
 
-    /// Layout at `index`, falling back to the vertical sidebar.
+    /// Preset at `index`, falling back to the regular one.
     pub fn from_index(index: usize) -> Self {
         Self::ALL.get(index).copied().unwrap_or_default()
+    }
+}
+
+/// Renderer and interaction preferences kept separate from network profiles.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Effects {
+    pub quality: usize,
+    /// Surface glass preset for buttons and panels.
+    pub material: MaterialPreset,
+    pub blur: f32,
+    pub refraction: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub liquidity: f32,
+    pub speed: f32,
+    pub radius: f32,
+    pub text_size: f32,
+    pub compact: bool,
+    pub mini_sidebar: bool,
+    pub quick_ping: bool,
+    pub morph: bool,
+    pub server_order: usize,
+    pub launch: bool,
+    pub show_details: bool,
+    pub landscape: bool,
+    pub atmosphere: bool,
+}
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            quality: 0,
+            material: MaterialPreset::Regular,
+            blur: 1.0,
+            refraction: 1.0,
+            highlights: 0.72,
+            shadows: 0.72,
+            liquidity: 0.55,
+            speed: 1.0,
+            radius: 24.0,
+            text_size: 14.0,
+            compact: true,
+            mini_sidebar: true,
+            quick_ping: true,
+            morph: true,
+            server_order: 0,
+            launch: true,
+            show_details: true,
+            landscape: true,
+            atmosphere: true,
+        }
+    }
+}
+impl Effects {
+    pub fn server_height(&self) -> f32 {
+        if self.compact { 54.0 } else { 64.0 }
+    }
+    pub fn normalize(&mut self) {
+        self.quality = self.quality.min(3);
+        self.server_order = self.server_order.min(2);
+        for v in [
+            &mut self.blur,
+            &mut self.refraction,
+            &mut self.shadows,
+            &mut self.highlights,
+        ] {
+            *v = v.clamp(0.0, 1.5);
+        }
+        self.speed = self.speed.clamp(0.5, 1.6);
+        self.liquidity = self.liquidity.clamp(0.0, 1.0);
+        self.radius = self.radius.clamp(10.0, 32.0);
+        self.text_size = self.text_size.clamp(13.0, 17.0);
+    }
+    pub fn spring(&self) -> rust_glass::animation::Tuning {
+        rust_glass::animation::Tuning::new(0.43 / self.speed, 1.0 - self.liquidity * 0.45)
     }
 }
 
@@ -632,15 +923,22 @@ impl NavLayout {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct UiPrefs {
+    pub home: crate::customize::HomePrefs,
+    pub effects: Effects,
+    pub system_theme: bool,
     /// Dark appearance.
     pub dark: bool,
     /// Index into [`ACCENTS`].
     pub accent: usize,
+    /// Fill buttons and controls with the accent color. When false, colored
+    /// fills become neutral glass while the accent stays for text, outlines
+    /// and focus rings.
+    pub color_fills: bool,
     /// Glass tint, 0 is clearest, 1 is fully tinted.
     pub glass_tint: f32,
     /// Make glass nearly opaque.
     pub reduce_transparency: bool,
-    /// Use calm springs without overshoot.
+    /// Turn off spring motion and use immediate state changes.
     pub reduce_motion: bool,
     /// Strengthen outlines and edges.
     pub increase_contrast: bool,
@@ -659,6 +957,7 @@ pub struct UiPrefs {
     pub bg_rev: u8,
     /// Path to the background photo, empty when none was chosen.
     pub background_photo: String,
+    pub power_photo: String,
     /// Colors the user added to their own palette, `0xRRGGBB`.
     pub palette: Vec<u32>,
     /// Palette color used as the accent, overrides `accent` while set.
@@ -683,8 +982,12 @@ impl UiPrefs {
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
+            home: Default::default(),
+            effects: Effects::default(),
+            system_theme: false,
             dark: true,
             accent: 0,
+            color_fills: true,
             glass_tint: 0.35,
             reduce_transparency: false,
             reduce_motion: false,
@@ -696,6 +999,7 @@ impl Default for UiPrefs {
             solid_auto: true,
             bg_rev: 1,
             background_photo: String::new(),
+            power_photo: String::new(),
             palette: Vec::new(),
             accent_custom: None,
             language: Language::Russian,
@@ -795,20 +1099,29 @@ impl Persisted {
         }
     }
 
-    /// Loads the state from the config file, falling back to the first-launch
-    /// state when there is no readable configuration yet.
-    pub fn load() -> Self {
-        let path = config_path();
-        let Ok(bytes) = fs::read(&path) else {
-            return Self::fresh();
-        };
-        match parse_config(&bytes) {
-            Ok(state) => state,
-            Err(err) => {
-                eprintln!("mecta: ignoring broken config {}: {err}", path.display());
-                Self::fresh()
-            }
+    /// A missing file is a first launch. A corrupt or inaccessible one must
+    /// never be overwritten by default settings.
+    pub fn load_checked() -> Result<Self, String> {
+        match fs::read(config_path()) {
+            Ok(bytes) => parse_config(&bytes).map_err(|_| {
+                tr(
+                    "Не удалось прочитать config.json. Проверьте формат файла.",
+                    "Cannot read config.json. Check the file format.",
+                )
+                .to_owned()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::fresh()),
+            Err(_) => Err(tr(
+                "Нет доступа к config.json. Проверьте права на файл.",
+                "Cannot access config.json. Check file permissions.",
+            )
+            .into()),
         }
+    }
+
+    #[cfg(test)]
+    pub fn load() -> Self {
+        Self::load_checked().unwrap()
     }
 
     /// Copies the flat top-level fields into the active profile entry.
@@ -880,7 +1193,11 @@ impl Persisted {
                 seen.insert(profile.id);
             }
             if profile.name.trim().is_empty() {
-                profile.name = if i18n::is_english() { format!("Profile {}", profile.id) } else { format!("Профиль {}", profile.id) };
+                profile.name = if i18n::is_english() {
+                    format!("Profile {}", profile.id)
+                } else {
+                    format!("Профиль {}", profile.id)
+                };
             } else {
                 profile.name = profile.name.trim().to_string();
             }
@@ -903,10 +1220,11 @@ impl Persisted {
         self.normalize_prefs();
 
         // The top-level fields are canonical for the active profile.
-        self.sync_active_profile();
-
         // Every other profile gets repaired from its own stored fields.
         for profile in &mut self.profiles {
+            if profile.id == self.active_profile {
+                continue;
+            }
             normalize_connection(&mut profile.connection);
             normalize_workspace(
                 &mut profile.subscriptions,
@@ -921,7 +1239,9 @@ impl Persisted {
     }
 
     /// Clamps visual preferences into their valid ranges.
-    fn normalize_prefs(&mut self) {
+    pub(crate) fn normalize_prefs(&mut self) {
+        self.prefs.effects.normalize();
+        self.prefs.home.normalize();
         if !self.prefs.glass_tint.is_finite() {
             self.prefs.glass_tint = UiPrefs::default().glass_tint;
         }
@@ -969,14 +1289,6 @@ impl Persisted {
         let id = self.active?;
         self.subscriptions.iter().find(|s| s.id == id)
     }
-
-    /// Saves the state to `config.json` atomically, with the active profile
-    /// entry kept in sync with the top-level workspace.
-    pub fn save(&self) {
-        let mut copy = self.clone();
-        copy.normalize();
-        save_config(&copy);
-    }
 }
 
 /// Validates proxy port and DNS preferences.
@@ -989,11 +1301,12 @@ fn normalize_connection(connection: &mut ConnectionPrefs) {
     if connection.dns_custom.chars().count() > 253 {
         connection.dns_custom = connection.dns_custom.chars().take(253).collect();
     }
+    connection.split.normalize();
 }
 
 /// Repairs a profile's subscriptions, active selection and enabled flag.
 fn normalize_workspace(
-    subscriptions: &mut Vec<Subscription>,
+    subscriptions: &mut [Subscription],
     active: &mut Option<u64>,
     enabled: &mut bool,
     next_id: &mut u64,
@@ -1012,7 +1325,7 @@ fn normalize_workspace(
         }
         let mut seen = HashSet::new();
         let mut next_server = 1u64;
-        for server in &mut sub.servers {
+        for server in std::sync::Arc::make_mut(&mut sub.servers) {
             if server.id == 0 || !seen.insert(server.id) {
                 while seen.contains(&next_server) {
                     next_server += 1;
@@ -1021,9 +1334,8 @@ fn normalize_workspace(
                 seen.insert(server.id);
             }
         }
-        let valid = sub
-            .selected_server
-            .is_some_and(|id| sub.servers.iter().any(|s| s.id == id));
+        sub.favorites.retain(|id| seen.contains(id));
+        let valid = sub.selected_server.is_some_and(|id| seen.contains(&id));
         if !valid {
             sub.selected_server = sub.servers.first().map(|s| s.id);
         }
@@ -1070,7 +1382,8 @@ pub fn save_to_dir(dir: &std::path::Path, state: &Persisted) -> std::io::Result<
     let data = serde_json::to_vec_pretty(state).map_err(std::io::Error::other)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
@@ -1081,16 +1394,11 @@ pub fn save_to_dir(dir: &std::path::Path, state: &Persisted) -> std::io::Result<
         drop(file);
         fs::rename(&tmp, &path)
     })();
-    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
     result?;
     Ok(())
-}
-
-fn save_config(state: &Persisted) {
-    let dir = config_dir();
-    if let Err(err) = save_to_dir(&dir, state) {
-        eprintln!("mecta: could not save configuration in {}: {err}", dir.display());
-    }
 }
 
 /// Parses `config.json` from raw bytes. A UTF-8 byte order mark, which
@@ -1103,6 +1411,9 @@ pub fn parse_config(bytes: &[u8]) -> Result<Persisted, String> {
     Ok(state)
 }
 
+#[cfg(test)]
+pub static TEST_CONFIG_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
 /// Folder where `config.json` lives.
 ///
 /// `MECTA_CONFIG_DIR` overrides the platform default, which is useful for
@@ -1110,6 +1421,10 @@ pub fn parse_config(bytes: &[u8]) -> Result<Persisted, String> {
 /// `~/Library/Application Support/Mecta`, and elsewhere
 /// `$XDG_CONFIG_HOME/mecta` or `~/.config/mecta`.
 pub fn config_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_CONFIG_DIR.lock().unwrap().clone() {
+        return dir;
+    }
     if let Ok(dir) = env::var("MECTA_CONFIG_DIR") {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
@@ -1188,10 +1503,18 @@ pub fn derive_name(url: &str, index: u64) -> String {
         if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
             rest
         } else {
-            return if i18n::is_english() { format!("Subscription {index}") } else { format!("Подписка {index}") };
+            return if i18n::is_english() {
+                format!("Subscription {index}")
+            } else {
+                format!("Подписка {index}")
+            };
         }
     } else {
-        return if i18n::is_english() { format!("Subscription {index}") } else { format!("Подписка {index}") };
+        return if i18n::is_english() {
+            format!("Subscription {index}")
+        } else {
+            format!("Подписка {index}")
+        };
     };
     let host = rest
         .split(['/', '?', '#'])
@@ -1203,7 +1526,11 @@ pub fn derive_name(url: &str, index: u64) -> String {
         .trim();
     let host = host.strip_prefix("www.").unwrap_or(host);
     if host.is_empty() {
-        return if i18n::is_english() { format!("Subscription {index}") } else { format!("Подписка {index}") };
+        return if i18n::is_english() {
+            format!("Subscription {index}")
+        } else {
+            format!("Подписка {index}")
+        };
     }
     if host.chars().count() > 32 {
         let short: String = host.chars().take(31).collect();
@@ -1224,18 +1551,25 @@ mod tests {
             id: 1,
             name: "A".into(),
             url: "https://a".into(),
-            servers: Vec::new(),
+            servers: Default::default(),
+            favorites: Default::default(),
             selected_server: None,
             size: TileSize::Wide,
         });
         let json = serde_json::to_string(&state).unwrap();
         assert!(json.contains("\"size\":\"wide\""));
-        assert_eq!(parse_config(json.as_bytes()).unwrap().subscriptions[0].size, TileSize::Wide);
+        assert_eq!(
+            parse_config(json.as_bytes()).unwrap().subscriptions[0].size,
+            TileSize::Wide
+        );
 
         // Older files without a size get the standard block.
         let missing = json.replace(",\"size\":\"wide\"", "");
         assert!(!missing.contains("\"size\""));
-        assert_eq!(parse_config(missing.as_bytes()).unwrap().subscriptions[0].size, TileSize::Small);
+        assert_eq!(
+            parse_config(missing.as_bytes()).unwrap().subscriptions[0].size,
+            TileSize::Small
+        );
 
         // An unknown size in a newer file does not discard the configuration.
         let unknown = json.replace("\"wide\"", "\"huge\"");
@@ -1262,14 +1596,19 @@ mod tests {
                 id: 5,
                 name: "A".into(),
                 url: "https://a".into(),
-                servers: Vec::new(),
+                servers: Default::default(),
+                favorites: Default::default(),
                 selected_server: None,
                 size: TileSize::Small,
             }],
             active: Some(99),
             enabled: true,
             next_id: 0,
-            prefs: UiPrefs { accent: 100, glass_tint: 4.0, ..UiPrefs::default() },
+            prefs: UiPrefs {
+                accent: 100,
+                glass_tint: 4.0,
+                ..UiPrefs::default()
+            },
             connection: ConnectionPrefs::default(),
             ..Persisted::default()
         };
@@ -1279,41 +1618,75 @@ mod tests {
         assert_eq!(state.prefs.accent, ACCENTS.len() - 1);
         assert_eq!(state.prefs.glass_tint, 1.0);
         // Server ids are unique per subscription, not across subscriptions.
-        let mut multi = Persisted::default();
-        multi.enabled = true;
-        multi.subscriptions = vec![
-            Subscription {
-                id: 1,
-                name: "One".into(),
-                url: "https://one".into(),
-                servers: vec![
-                    Server { id: 1, name: "a".into(), host: "203.0.113.1".into(), port: 443, uuid: "u".into(), ..Default::default() },
-                    Server { id: 1, name: "b".into(), host: "203.0.113.2".into(), port: 443, uuid: "u".into(), ..Default::default() },
-                ],
-                selected_server: Some(1),
-                size: TileSize::Small,
-            },
-            Subscription {
-                id: 2,
-                name: "Two".into(),
-                url: "https://two".into(),
-                servers: vec![
-                    Server { id: 1, name: "c".into(), host: "203.0.113.3".into(), port: 443, uuid: "u".into(), ..Default::default() },
-                ],
-                selected_server: Some(1),
-                size: TileSize::Small,
-            },
-        ];
+        let mut multi = Persisted {
+            enabled: true,
+            subscriptions: vec![
+                Subscription {
+                    id: 1,
+                    name: "One".into(),
+                    url: "https://one".into(),
+                    servers: vec![
+                        Server {
+                            id: 1,
+                            name: "a".into(),
+                            host: "203.0.113.1".into(),
+                            port: 443,
+                            uuid: "u".into(),
+                            ..Default::default()
+                        },
+                        Server {
+                            id: 1,
+                            name: "b".into(),
+                            host: "203.0.113.2".into(),
+                            port: 443,
+                            uuid: "u".into(),
+                            ..Default::default()
+                        },
+                    ]
+                    .into(),
+                    favorites: Default::default(),
+                    selected_server: Some(1),
+                    size: TileSize::Small,
+                },
+                Subscription {
+                    id: 2,
+                    name: "Two".into(),
+                    url: "https://two".into(),
+                    servers: vec![Server {
+                        id: 1,
+                        name: "c".into(),
+                        host: "203.0.113.3".into(),
+                        port: 443,
+                        uuid: "u".into(),
+                        ..Default::default()
+                    }]
+                    .into(),
+                    favorites: Default::default(),
+                    selected_server: Some(1),
+                    size: TileSize::Small,
+                },
+            ],
+            ..Default::default()
+        };
         multi.normalize();
         let first = &multi.subscriptions[0];
         assert_ne!(first.servers[0].id, first.servers[1].id);
-        assert!(first.servers.iter().any(|s| Some(s.id) == first.selected_server));
+        assert!(
+            first
+                .servers
+                .iter()
+                .any(|s| Some(s.id) == first.selected_server)
+        );
         let second = &multi.subscriptions[1];
         assert_eq!(second.servers[0].id, 1);
         assert_eq!(second.selected_server, Some(1));
         assert!(multi.enabled, "a server is available so enabled stays set");
 
-        let mut empty = Persisted { enabled: true, active: Some(1), ..Persisted::default() };
+        let mut empty = Persisted {
+            enabled: true,
+            active: Some(1),
+            ..Persisted::default()
+        };
         empty.normalize();
         assert!(!empty.enabled);
         assert_eq!(empty.active, None);
@@ -1339,19 +1712,102 @@ mod tests {
     }
 
     #[test]
-    fn connection_prefs_round_trip_and_old_configs_load() {
-        let mut state = Persisted::default();
-        state.connection = ConnectionPrefs {
-            engine: Engine::Xray,
-            mode: ConnectionMode::Proxy,
-            port: 12345,
+    fn split_tunnel_state_normalizes_and_round_trips() {
+        assert_eq!(SplitMode::from_index(0), SplitMode::Bypass);
+        assert_eq!(SplitMode::from_index(1), SplitMode::Only);
+        assert_eq!(SplitMode::from_index(9), SplitMode::Bypass);
+        assert_eq!(SplitMode::Only.index(), 1);
+
+        let mut split = SplitTunnel {
+            enabled: true,
+            mode: SplitMode::Only,
+            apps: vec![
+                SplitApp {
+                    id: 0,
+                    target: "  \"firefox\" ".into(),
+                },
+                SplitApp {
+                    id: 1,
+                    target: "FIREFOX".into(),
+                },
+                SplitApp {
+                    id: 1,
+                    target: "   ".into(),
+                },
+                SplitApp {
+                    id: 4,
+                    target: "C:\\Apps\\game.exe".into(),
+                },
+            ],
+        };
+        split.normalize();
+        assert_eq!(split.apps.len(), 2);
+        assert_eq!(split.apps[0].target, "firefox");
+        assert_ne!(split.apps[0].id, 0);
+        assert_ne!(split.apps[0].id, split.apps[1].id);
+        assert_eq!(split.apps[1].target, "C:\\Apps\\game.exe");
+        assert!(split.is_active());
+        split.enabled = false;
+        assert!(!split.is_active());
+        split.enabled = true;
+
+        assert!(split.add("Telegram.exe"));
+        assert!(!split.add("telegram.exe"));
+        assert!(!split.add("  "));
+        let id = split.apps.last().unwrap().id;
+        split.remove(id);
+        assert!(!split.apps.iter().any(|app| app.id == id));
+
+        let mut full = SplitTunnel {
+            enabled: true,
+            ..SplitTunnel::default()
+        };
+        for i in 0..SplitTunnel::MAX_APPS {
+            assert!(full.add(&format!("app{i}")));
+        }
+        assert!(!full.add("overflow"));
+
+        let state = Persisted {
+            connection: ConnectionPrefs {
+                mode: ConnectionMode::Mixed,
+                split: SplitTunnel {
+                    enabled: true,
+                    mode: SplitMode::Only,
+                    apps: vec![SplitApp {
+                        id: 3,
+                        target: "firefox".into(),
+                    }],
+                },
                 ..ConnectionPrefs::default()
-            };
+            },
+            ..Persisted::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("\"mode\":\"only\""));
+        let back: Persisted = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.connection.split, state.connection.split);
+        let old: Persisted = serde_json::from_str(r#"{"connection":{"mode":"tun"}}"#).unwrap();
+        assert_eq!(old.connection.split, SplitTunnel::default());
+        assert_eq!(old.connection.mode, ConnectionMode::Tun);
+    }
+
+    #[test]
+    fn connection_prefs_round_trip_and_old_configs_load() {
+        let state = Persisted {
+            connection: ConnectionPrefs {
+                engine: Engine::Xray,
+                mode: ConnectionMode::Proxy,
+                port: 12345,
+                ..ConnectionPrefs::default()
+            },
+            ..Default::default()
+        };
         let json = serde_json::to_string(&state).unwrap();
         let back: Persisted = serde_json::from_str(&json).unwrap();
         assert_eq!(back.connection, state.connection);
         // Configs written before the connection fields existed still load.
-        let old: Persisted = serde_json::from_str(r#"{"subscriptions":[],"enabled":true}"#).unwrap();
+        let old: Persisted =
+            serde_json::from_str(r#"{"subscriptions":[],"enabled":true}"#).unwrap();
         assert_eq!(old.connection, ConnectionPrefs::default());
         assert_eq!(Engine::from_index(1), Engine::Xray);
         assert_eq!(Engine::from_index(9), Engine::SingBox);
@@ -1385,15 +1841,34 @@ mod tests {
         assert_eq!(back.nav_layout, NavLayout::Dock);
         let old: UiPrefs = serde_json::from_str(r#"{"dark":false,"accent":2}"#).unwrap();
         assert_eq!(old.nav_layout, NavLayout::Sidebar);
-        assert_eq!(NavLayout::from_index(0), NavLayout::Dock);
-        assert_eq!(NavLayout::from_index(9), NavLayout::Sidebar);
+    }
+
+    #[test]
+    fn color_fills_and_material_default_for_old_configs() {
+        let old: UiPrefs = serde_json::from_str(r#"{"dark":false,"accent":2}"#).unwrap();
+        assert!(old.color_fills);
+        assert_eq!(old.effects.material, MaterialPreset::Regular);
+
+        let mut prefs = UiPrefs {
+            color_fills: false,
+            ..Default::default()
+        };
+        prefs.effects.material = MaterialPreset::Lens;
+        let json = serde_json::to_string(&prefs).unwrap();
+        let back: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert!(!back.color_fills);
+        assert_eq!(back.effects.material, MaterialPreset::Lens);
+        assert_eq!(MaterialPreset::from_index(3), MaterialPreset::Lens);
+        assert_eq!(MaterialPreset::from_index(9), MaterialPreset::Regular);
     }
 
     #[test]
     fn background_prefs_round_trip_and_default() {
-        let mut prefs = UiPrefs::default();
-        prefs.background = BackgroundMode::Solid;
-        prefs.solid_color = 0x123456;
+        let prefs = UiPrefs {
+            background: BackgroundMode::Solid,
+            solid_color: 0x123456,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&prefs).unwrap();
         let back: UiPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back, prefs);

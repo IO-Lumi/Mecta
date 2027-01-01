@@ -20,9 +20,7 @@ const MAX_SVG_EDGE: f32 = 1400.0;
 /// Longest edge of the uploaded app logo, in pixels.
 const MAX_LOGO_EDGE: u32 = 192;
 
-/// An SVG rasterized and uploaded to the GPU. The banner is no longer drawn
-/// in the About card, but custom artwork is still parsed and kept ready.
-#[allow(dead_code)]
+/// An SVG rasterized on a worker and uploaded to the active GPU context.
 #[derive(Clone, Copy, Debug)]
 pub struct LoadedSvg {
     /// Texture handle from [`Context::add_image`].
@@ -33,7 +31,6 @@ pub struct LoadedSvg {
     pub height: u32,
 }
 
-#[allow(dead_code)]
 impl LoadedSvg {
     /// Width divided by height.
     pub fn aspect(&self) -> f32 {
@@ -41,77 +38,76 @@ impl LoadedSvg {
     }
 }
 
-/// Where the banner came from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SvgSource {
-    /// Built-in template from `about.svg` next to the sources.
-    #[default]
-    Template,
-    /// A file from the working folder, the config folder or `MECTA_ABOUT_SVG`.
-    Custom,
+pub type Pixels = Result<(u32, u32, Vec<u8>), String>;
+struct AboutData {
+    banner: Pixels,
+    hwid: Result<String, String>,
+    fallback: bool,
 }
 
-/// Artwork shown in the About block.
 #[derive(Default)]
 pub struct BrandAssets {
-    /// Whether [`Self::load`] has run.
-    pub loaded: bool,
-    /// The app icon, if it decoded.
     pub logo: Option<ImageId>,
-    /// The rasterized banner, if it rendered.
     pub svg: Option<LoadedSvg>,
-    /// Where the banner came from.
-    pub svg_source: SvgSource,
-    /// The custom banner file that was picked up, if any.
-    pub svg_path: Option<PathBuf>,
-    /// Why a custom banner could not be shown, if it failed.
-    pub svg_error: Option<String>,
+    pub hwid: Option<Result<String, String>>,
+    pub fallback: bool,
+    pending: Option<std::sync::mpsc::Receiver<AboutData>>,
 }
 
 impl BrandAssets {
-    /// Decodes the logo and renders the SVG banner once at startup.
-    pub fn load(ctx: &mut Context) -> Self {
-        let mut assets = Self { loaded: true, ..Self::default() };
-        match decode_logo() {
-            Ok((width, height, rgba)) => {
-                assets.logo = Some(ctx.add_image(width, height, rgba));
-            }
-            Err(err) => eprintln!("mecta: logo.png: {err}"),
+    /// Only visiting About requires a banner and an installation identifier.
+    pub fn ensure_about(&mut self, ctx: &mut Context) {
+        if self.hwid.is_some() {
+            return;
         }
-
-        let mut custom_ok = false;
-        if let Some((path, source)) = find_custom_svg() {
-            match render_svg(&source) {
-                Ok((width, height, rgba)) => {
-                    assets.svg = Some(LoadedSvg {
+        let rx = self.pending.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            let wake = ctx.waker();
+            std::thread::spawn(move || {
+                let custom = find_custom_svg().map(|(_, source)| render_svg(&source));
+                let fallback = matches!(custom, Some(Err(_)));
+                let banner = match custom {
+                    Some(Ok(image)) => Ok(image),
+                    _ => render_svg(TEMPLATE_SVG),
+                };
+                let _ = tx.send(AboutData {
+                    banner,
+                    hwid: crate::subscription::hwid(),
+                    fallback,
+                });
+                if let Some(w) = wake {
+                    w.wake();
+                }
+            });
+            rx
+        });
+        match rx.try_recv() {
+            Ok(data) => {
+                self.pending = None;
+                self.hwid = Some(data.hwid);
+                self.fallback = data.fallback;
+                if let Ok((width, height, rgba)) = data.banner {
+                    self.svg = Some(LoadedSvg {
                         image: ctx.add_image(width, height, rgba),
                         width,
                         height,
                     });
-                    assets.svg_source = SvgSource::Custom;
-                    assets.svg_path = Some(path);
-                    custom_ok = true;
                 }
-                Err(err) => {
-                    let message = format!("{}: {err}", path.display());
-                    eprintln!("mecta: about.svg: {message}");
-                    assets.svg_error = Some(message);
+                ctx.request_relayout();
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if ctx.waker().is_none() {
+                    ctx.request_repaint_after(Duration::from_millis(32));
                 }
             }
-        }
-        if !custom_ok {
-            match render_svg(TEMPLATE_SVG) {
-                Ok((width, height, rgba)) => {
-                    assets.svg = Some(LoadedSvg {
-                        image: ctx.add_image(width, height, rgba),
-                        width,
-                        height,
-                    });
-                }
-                Err(err) => eprintln!("mecta: built-in about.svg: {err}"),
+            Err(_) => {
+                self.hwid = Some(Err(tr(
+                    "Не удалось открыть сведения",
+                    "Could not load details",
+                )
+                .into()));
             }
         }
-        assets
     }
 }
 
@@ -148,9 +144,9 @@ fn is_template(source: &str) -> bool {
 }
 
 /// Decodes the embedded PNG and scales it down for the GPU texture.
-fn decode_logo() -> Result<(u32, u32, Vec<u8>), String> {
+pub fn decode_logo() -> Result<(u32, u32, Vec<u8>), String> {
     let decoded = image::load_from_memory(LOGO_PNG).map_err(|err| err.to_string())?;
-    let rgba = decoded.to_rgba8();
+    let rgba = decoded.into_rgba8();
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
         return Err(tr("пустое изображение", "empty image").into());
@@ -189,7 +185,7 @@ pub fn render_svg(source: &str) -> Result<(u32, u32, Vec<u8>), String> {
     }
     let mut rgba = pixmap.take();
     // tiny-skia stores premultiplied alpha; textures expect straight alpha.
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = px[3] as u32;
         if a > 0 && a < 255 {
             px[0] = ((px[0] as u32 * 255 + a / 2) / a).min(255) as u8;
@@ -202,7 +198,6 @@ pub fn render_svg(source: &str) -> Result<(u32, u32, Vec<u8>), String> {
 
 /// Draws `svg` inside `area`, centered and scaled to fit without stretching.
 /// Returns the rectangle it occupied.
-#[allow(dead_code)]
 pub fn draw_svg(ui: &mut Ui, svg: &LoadedSvg, area: Rect, corner: f32) -> Rect {
     let aspect = svg.aspect();
     let mut width = area.width();
@@ -214,8 +209,19 @@ pub fn draw_svg(ui: &mut Ui, svg: &LoadedSvg, area: Rect, corner: f32) -> Rect {
     let out = Rect::from_center_size(area.center(), vec2(width, height));
     {
         let mut p = ui.painter();
-        p.shadow(out.translate(vec2(0.0, 3.0)), corner, 12.0, Color::black(0.28));
-        p.image(out, corner, svg.image, rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
+        p.shadow(
+            out.translate(vec2(0.0, 3.0)),
+            corner,
+            12.0,
+            Color::black(0.28),
+        );
+        p.image(
+            out,
+            corner,
+            svg.image,
+            rect(0.0, 0.0, 1.0, 1.0),
+            Color::WHITE,
+        );
         p.stroke(out, corner, 1.0, Color::white(0.20));
     }
     out
@@ -257,7 +263,10 @@ mod tests {
         let (w, h, rgba) = render_svg(TEMPLATE_SVG).expect("template renders");
         assert!(w > 200 && h > 60);
         assert_eq!(rgba.len(), (w * h * 4) as usize);
-        assert!(rgba.chunks_exact(4).any(|px| px[3] > 0), "template is not empty");
+        assert!(
+            rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+            "template is not empty"
+        );
         let (lw, lh, logo) = decode_logo().expect("logo decodes");
         assert!(lw > 0 && lh > 0);
         assert_eq!(logo.len(), (lw * lh * 4) as usize);

@@ -25,14 +25,13 @@ pub fn load_servers(source: &str) -> Result<Vec<Server>, String> {
     let text = if lower.starts_with("http://") || lower.starts_with("https://") {
         http_get(src)?
     } else if let Some(path) = src.strip_prefix("file://") {
-        let file = std::fs::File::open(path)
-            .map_err(|err| {
-                if i18n::is_english() {
-                    format!("Failed to read file: {err}")
-                } else {
-                    format!("Не удалось прочитать файл: {err}")
-                }
-            })?;
+        let file = std::fs::File::open(path).map_err(|err| {
+            if i18n::is_english() {
+                format!("Failed to read file: {err}")
+            } else {
+                format!("Не удалось прочитать файл: {err}")
+            }
+        })?;
         read_limited(file).map_err(|err| {
             if i18n::is_english() {
                 format!("Failed to read file: {err}")
@@ -103,7 +102,8 @@ pub fn hwid() -> Result<String, String> {
         let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
@@ -116,53 +116,93 @@ pub fn hwid() -> Result<String, String> {
         })?;
         file.write_all(id.as_bytes()).map_err(|e| e.to_string())?;
         Ok(id)
-    }).clone()
+    })
+    .clone()
 }
 
 #[cfg(windows)]
 fn wildcard_match(pattern: &str, host: &str) -> bool {
     let parts: Vec<_> = pattern.split('*').collect();
-    if parts.len() == 1 { return pattern == host; }
+    if parts.len() == 1 {
+        return pattern == host;
+    }
     let mut rest = host;
     if !parts[0].is_empty() {
-        let Some(next) = rest.strip_prefix(parts[0]) else { return false; };
+        let Some(next) = rest.strip_prefix(parts[0]) else {
+            return false;
+        };
         rest = next;
     }
-    for part in &parts[1..parts.len()-1] {
-        let Some(pos) = rest.find(part) else { return false; };
+    for part in &parts[1..parts.len() - 1] {
+        let Some(pos) = rest.find(part) else {
+            return false;
+        };
         rest = &rest[pos + part.len()..];
     }
-    rest.ends_with(parts[parts.len()-1])
+    rest.ends_with(parts[parts.len() - 1])
 }
 // Select the static Windows proxy when no environment proxy is configured.
 // Automatic PAC/WPAD configuration is not evaluated here.
 #[cfg(windows)]
 fn windows_proxy(url: &str) -> Option<ureq::Proxy> {
     use std::ptr::null_mut;
-    use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
-    };
-    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
     let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
     let mut enabled = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
     let result = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("ProxyEnable").as_ptr(),
-            RRF_RT_REG_DWORD, null_mut(), (&mut enabled as *mut u32).cast(), &mut size)
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            wide("ProxyEnable").as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut enabled as *mut u32).cast(),
+            &mut size,
+        )
     };
-    if result != 0 || enabled == 0 { return None; }
+    if result != 0 || enabled == 0 {
+        return None;
+    }
     fn read_string(key: &[u16], name: &str) -> Option<String> {
         use std::ptr::null_mut;
-        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW,
+        };
         let name = wide(name);
         let mut size = 0u32;
-        let result = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(),
-            RRF_RT_REG_SZ, null_mut(), null_mut(), &mut size) };
-        if result != 0 || size == 0 || size > 65536 { return None; }
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                null_mut(),
+                &mut size,
+            )
+        };
+        if result != 0 || size == 0 || size > 65536 {
+            return None;
+        }
         let mut buf = vec![0u16; (size as usize + 1) / 2];
-        let result = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(),
-            RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr().cast(), &mut size) };
-        if result != 0 { return None; }
+        let result = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if result != 0 {
+            return None;
+        }
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         Some(String::from_utf16_lossy(&buf[..end]))
     }
@@ -170,39 +210,64 @@ fn windows_proxy(url: &str) -> Option<ureq::Proxy> {
     let uri: ureq::http::Uri = url.parse().ok()?;
     let host = uri.host()?.to_ascii_lowercase();
     if let Some(overrides) = read_string(&key, "ProxyOverride") {
-        for pattern in overrides.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        for pattern in overrides
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let pattern = pattern.to_ascii_lowercase();
             if pattern == "<local>" && !host.contains('.') {
                 return None;
             }
-            if wildcard_match(&pattern, &host) { return None; }
+            if wildcard_match(&pattern, &host) {
+                return None;
+            }
         }
     }
     let server = read_string(&key, "ProxyServer")?;
-    let scheme = if url.to_ascii_lowercase().starts_with("https://") { "https" } else { "http" };
+    let scheme = if url.to_ascii_lowercase().starts_with("https://") {
+        "https"
+    } else {
+        "http"
+    };
     let address = if server.contains('=') {
-        server.split(';').filter_map(|s| s.split_once('='))
+        server
+            .split(';')
+            .filter_map(|s| s.split_once('='))
             .find(|(k, _)| k.trim().eq_ignore_ascii_case(scheme))
             .map(|(_, v)| v.trim().to_string())?
-    } else { server.trim().to_string() };
-    let address = if address.contains("://") { address } else { format!("http://{address}") };
+    } else {
+        server.trim().to_string()
+    };
+    let address = if address.contains("://") {
+        address
+    } else {
+        format!("http://{address}")
+    };
     ureq::Proxy::new(&address).ok()
 }
 
 #[cfg(windows)]
 fn device_os_version() -> String {
     use std::ptr::null_mut;
-    use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
-    };
-    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
     let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let name = wide("CurrentBuildNumber");
     let mut buffer = [0u16; 32];
     let mut size = std::mem::size_of_val(&buffer) as u32;
     let status = unsafe {
-        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ,
-            null_mut(), buffer.as_mut_ptr().cast(), &mut size)
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
     };
     let end = buffer.iter().position(|&x| x == 0).unwrap_or(buffer.len());
     let build = String::from_utf16_lossy(&buffer[..end]).parse::<u32>().ok();
@@ -221,17 +286,27 @@ fn http_get(url: &str) -> Result<String, String> {
     #[cfg(windows)]
     let builder = {
         let env_proxy = ureq::Proxy::try_from_env();
-        let system_proxy = if env_proxy.is_none() { windows_proxy(url) } else { None };
+        let system_proxy = if env_proxy.is_none() {
+            windows_proxy(url)
+        } else {
+            None
+        };
         if let Some(proxy) = &system_proxy {
             let host = proxy.host().trim_matches(&['[', ']'][..]);
             if let Ok(ip) = host.parse::<std::net::IpAddr>() {
                 if ip.is_loopback() {
                     let address = std::net::SocketAddr::new(ip, proxy.port());
-                    if std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).is_err() {
+                    if std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2))
+                        .is_err()
+                    {
                         return Err(if i18n::is_english() {
-                            format!("System proxy {address} is unavailable. Start the application that provides it or check the Windows proxy settings.")
+                            format!(
+                                "System proxy {address} is unavailable. Start the application that provides it or check the Windows proxy settings."
+                            )
                         } else {
-                            format!("Системный прокси {address} недоступен. Запустите приложение, которое его предоставляет, или проверьте настройки прокси Windows.")
+                            format!(
+                                "Системный прокси {address} недоступен. Запустите приложение, которое его предоставляет, или проверьте настройки прокси Windows."
+                            )
                         });
                     }
                 }
@@ -245,16 +320,20 @@ fn http_get(url: &str) -> Result<String, String> {
     // Installation IDs should only be sent over an encrypted connection.
     let request = if url.to_ascii_lowercase().starts_with("https://") {
         #[cfg(windows)]
-        let request = request.header("x-device-os", "Windows")
-            .header("x-ver-os", &device_os_version()).header("x-device-model", "PC");
+        let request = request
+            .header("x-device-os", "Windows")
+            .header("x-ver-os", &device_os_version())
+            .header("x-device-model", "PC");
         #[cfg(not(windows))]
-        let request = request.header("x-device-os", std::env::consts::OS)
-            .header("x-ver-os", "unknown").header("x-device-model", std::env::consts::ARCH);
+        let request = request
+            .header("x-device-os", std::env::consts::OS)
+            .header("x-ver-os", "unknown")
+            .header("x-device-model", std::env::consts::ARCH);
         request.header("x-hwid", &hwid()?)
-    } else { request };
-    let mut response = request
-        .call()
-        .map_err(map_http_error)?;
+    } else {
+        request
+    };
+    let mut response = request.call().map_err(map_http_error)?;
     for (header, message) in [
         (
             "x-hwid-max-devices-reached",
@@ -271,7 +350,10 @@ fn http_get(url: &str) -> Result<String, String> {
             ),
         ),
     ] {
-        if response.headers().get(header).and_then(|v| v.to_str().ok())
+        if response
+            .headers()
+            .get(header)
+            .and_then(|v| v.to_str().ok())
             .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"))
         {
             return Err(message.into());
@@ -318,27 +400,10 @@ fn map_http_error(err: ureq::Error) -> String {
             "Could not find the subscription server (DNS)",
         )
         .into(),
-        ureq::Error::Io(io) => {
-            if i18n::is_english() {
-                format!("Network error: {io}")
-            } else {
-                format!("Сетевая ошибка: {io}")
-            }
-        }
-        ureq::Error::BadUri(uri) => {
-            if i18n::is_english() {
-                format!("Invalid link: {uri}")
-            } else {
-                format!("Некорректная ссылка: {uri}")
-            }
-        }
-        other => {
-            if i18n::is_english() {
-                format!("Download error: {other}")
-            } else {
-                format!("Ошибка загрузки: {other}")
-            }
-        }
+        // A transport error may contain the full subscription URL and token.
+        ureq::Error::Io(_) => tr("Сетевая ошибка при загрузке подписки","Network error downloading subscription").into(),
+        ureq::Error::BadUri(_) => tr("Некорректная ссылка подписки","Invalid subscription link").into(),
+        _ => tr("Не удалось загрузить подписку","Subscription download failed").into(),
     }
 }
 
@@ -400,14 +465,13 @@ pub fn parse_subscription_body(body: &str) -> Result<Vec<Server>, String> {
 /// selector/urltest) are skipped. Placeholder entries with `0.0.0.0:1` or an
 /// all-zero UUID are rejected with an explicit explanation.
 fn parse_json_subscription(body: &str) -> Result<Vec<Server>, String> {
-    let value: Value = serde_json::from_str(body)
-        .map_err(|err| {
-            if i18n::is_english() {
-                format!("Invalid JSON in subscription response: {err}")
-            } else {
-                format!("Некорректный JSON в ответе подписки: {err}")
-            }
-        })?;
+    let value: Value = serde_json::from_str(body).map_err(|err| {
+        if i18n::is_english() {
+            format!("Invalid JSON in subscription response: {err}")
+        } else {
+            format!("Некорректный JSON в ответе подписки: {err}")
+        }
+    })?;
     let configs: Vec<&Value> = match &value {
         Value::Array(items) => items.iter().collect(),
         Value::Object(map) if map.contains_key("outbounds") => vec![&value],
@@ -723,8 +787,7 @@ fn apply_xray_stream(server: &mut Server, outbound: &Value, default_tls: bool) -
     };
     let stream = Value::Object(stream.clone());
     let network = json_str(&stream, "network");
-    let Some(transport) = parse_transport(if network.is_empty() { "tcp" } else { &network })
-    else {
+    let Some(transport) = parse_transport(if network.is_empty() { "tcp" } else { &network }) else {
         return false;
     };
     server.transport = transport;
@@ -942,10 +1005,7 @@ fn parse_singbox_outbound(remarks: &str, outbound: &Value, proxy_count: usize) -
                 }
             }
             if let Some(utls) = tls.get("utls") {
-                let on = utls
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
+                let on = utls.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                 if on {
                     let fingerprint = json_str(utls, "fingerprint");
                     if !fingerprint.is_empty() {
@@ -959,8 +1019,7 @@ fn parse_singbox_outbound(remarks: &str, outbound: &Value, proxy_count: usize) -
         && let Some(transport) = outbound.get("transport")
     {
         let network = json_str(transport, "type");
-        let transport_kind =
-            parse_transport(if network.is_empty() { "tcp" } else { &network })?;
+        let transport_kind = parse_transport(if network.is_empty() { "tcp" } else { &network })?;
         server.transport = transport_kind;
         match transport_kind {
             Transport::Tcp => {}
@@ -1187,9 +1246,8 @@ fn fill_common_params(server: &mut Server, params: &[(String, String)]) {
     server.fingerprint = get(params, &["fp", "fingerprint"])
         .unwrap_or("")
         .to_string();
-    server.insecure = parse_bool(
-        get(params, &["allowinsecure", "insecure", "skip-cert-verify"]).unwrap_or(""),
-    );
+    server.insecure =
+        parse_bool(get(params, &["allowinsecure", "insecure", "skip-cert-verify"]).unwrap_or(""));
     server.public_key = get(params, &["pbk", "publickey", "public_key"])
         .unwrap_or("")
         .to_string();
@@ -1287,7 +1345,11 @@ fn parse_vmess_json(raw: &str) -> Option<Server> {
         uuid,
         name: json_field(obj, "ps").trim().to_string(),
         alter_id: json_field(obj, "aid").trim().parse().unwrap_or(0),
-        security: if cipher.is_empty() { "auto".into() } else { cipher },
+        security: if cipher.is_empty() {
+            "auto".into()
+        } else {
+            cipher
+        },
         transport,
         flow: json_field(obj, "flow"),
         ..Default::default()
@@ -1299,7 +1361,11 @@ fn parse_vmess_json(raw: &str) -> Option<Server> {
         server.tls = true;
     }
     let sni = json_field(obj, "sni");
-    server.sni = if sni.is_empty() { json_field(obj, "peer") } else { sni };
+    server.sni = if sni.is_empty() {
+        json_field(obj, "peer")
+    } else {
+        sni
+    };
     server.host_header = json_field(obj, "host");
     let path = json_field(obj, "path");
     if server.transport == Transport::Grpc {
@@ -1316,11 +1382,23 @@ fn parse_vmess_json(raw: &str) -> Option<Server> {
     };
     server.alpn = json_field(obj, "alpn");
     let fp = json_field(obj, "fp");
-    server.fingerprint = if fp.is_empty() { json_field(obj, "fingerprint") } else { fp };
+    server.fingerprint = if fp.is_empty() {
+        json_field(obj, "fingerprint")
+    } else {
+        fp
+    };
     let pbk = json_field(obj, "pbk");
-    server.public_key = if pbk.is_empty() { json_field(obj, "publicKey") } else { pbk };
+    server.public_key = if pbk.is_empty() {
+        json_field(obj, "publicKey")
+    } else {
+        pbk
+    };
     let sid = json_field(obj, "sid");
-    server.short_id = if sid.is_empty() { json_field(obj, "shortId") } else { sid };
+    server.short_id = if sid.is_empty() {
+        json_field(obj, "shortId")
+    } else {
+        sid
+    };
     server.insecure = parse_bool(&json_field(obj, "allowInsecure"))
         || parse_bool(&json_field(obj, "insecure"))
         || parse_bool(&json_field(obj, "skip-cert-verify"));
@@ -1348,7 +1426,11 @@ fn parse_vmess_uri(link: &str) -> Option<Server> {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     let cipher = get(&params, &["encryption", "scy"]).unwrap_or("");
-    server.security = if cipher.is_empty() { "auto".into() } else { cipher.to_string() };
+    server.security = if cipher.is_empty() {
+        "auto".into()
+    } else {
+        cipher.to_string()
+    };
     apply_security(&mut server, &params, false);
     fill_common_params(&mut server, &params);
     Some(server).filter(Server::is_valid)
@@ -1360,7 +1442,8 @@ fn parse_shadowsocks(link: &str) -> Option<Server> {
         return None;
     }
     let before = raw.before_query;
-    let (method, password, host, port) = if let Some((raw_user, after_at)) = before.rsplit_once('@') {
+    let (method, password, host, port) = if let Some((raw_user, after_at)) = before.rsplit_once('@')
+    {
         let (host, port) = parse_host_port(after_at)?;
         let user = pct_decode(raw_user);
         let creds = match decode_base64_text(&user) {
@@ -1405,7 +1488,9 @@ fn parse_hysteria2(link: &str) -> Option<Server> {
     };
     let mut password = userinfo.map(pct_decode).unwrap_or_default();
     if password.is_empty() {
-        password = get(&params, &["password", "auth"]).unwrap_or("").to_string();
+        password = get(&params, &["password", "auth"])
+            .unwrap_or("")
+            .to_string();
     }
     let mut server = Server {
         kind: ServerKind::Hysteria2,
@@ -1556,7 +1641,10 @@ mod tests {
         assert_eq!(s.host, "203.0.113.40");
         assert_eq!(s.port, 8388);
 
-        let legacy = format!("ss://{}#Legacy", b64("chacha20-ietf-poly1305:pw@203.0.113.41:8388"));
+        let legacy = format!(
+            "ss://{}#Legacy",
+            b64("chacha20-ietf-poly1305:pw@203.0.113.41:8388")
+        );
         let s = &parse_subscription_body(&legacy).unwrap()[0];
         assert_eq!(s.method, "chacha20-ietf-poly1305");
         assert_eq!(s.password, "pw");
@@ -1879,5 +1967,3 @@ mod tests {
         assert!(servers[0].tls);
     }
 }
-
-

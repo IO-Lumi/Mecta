@@ -10,10 +10,6 @@ pkgs.mkShell {
     pkgs.pkg-config
     pkgs.pkgsCross.mingwW64.stdenv.cc
   ];
-  buildInputs = [
-    pkgs.pkgsCross.mingwW64.windows.pthreads
-  ];
-
   CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER =
     "x86_64-w64-mingw32-gcc";
 

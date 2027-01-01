@@ -8,8 +8,6 @@ use crate::state::TileSize;
 
 /// Gap between blocks of a grid.
 pub const GAP: f32 = 16.0;
-/// Corner radius of a glass block.
-pub const RADIUS: f32 = 26.0;
 /// Inner padding of a glass block.
 pub const PAD: Vec2 = vec2(20.0, 18.0);
 
@@ -46,31 +44,27 @@ pub fn bento(ui: &mut Ui, cells: &[Cell], mut f: impl FnMut(&mut Ui, usize, Rect
     let col_w = ((width - GAP * (cols as f32 - 1.0)) / cols as f32).max(1.0);
     let mut i = 0;
     while i < cells.len() {
-        let mut row: Vec<(usize, usize, usize, f32)> = Vec::new();
+        let start = i;
         let mut used = 0;
+        let mut height = 0.0_f32;
         while i < cells.len() {
             let span = cells[i].span.clamp(1, cols);
             if used + span > cols {
                 break;
             }
-            row.push((i, used, span, cells[i].height));
+            height = height.max(cells[i].height);
             used += span;
             i += 1;
-            if used == cols {
-                break;
-            }
         }
-        if row.is_empty() {
-            row.push((i, 0, cols, cells[i].height));
-            i += 1;
-        }
-        let height = row.iter().map(|r| r.3).fold(0.0, f32::max);
         let row_rect = ui.allocate(vec2(width, height));
-        for (index, col, span, _) in row {
+        let mut col = 0;
+        for (index, cell) in cells.iter().enumerate().take(i).skip(start) {
+            let span = cell.span.clamp(1, cols);
             let x = row_rect.min.x + col as f32 * (col_w + GAP);
             let w = col_w * span as f32 + GAP * (span as f32 - 1.0);
             let rect = Rect::from_min_size(vec2(x, row_rect.min.y), vec2(w, height));
             f(ui, index, rect);
+            col += span;
         }
     }
     ui.spacing = old_spacing;
@@ -96,24 +90,43 @@ pub fn body<R>(
 /// `center`.
 pub fn icon_badge(ui: &mut Ui, center: Vec2, size: f32, icon: Icon, color: Color) {
     let b = Rect::from_center_size(center, Vec2::splat(size));
+    let color = ui.ctx.theme.fill(color);
     let mut p = ui.painter();
-    p.gradient(b, size * 0.28, color.lerp(Color::WHITE, 0.16), color, vec2(0.0, 1.0));
+    p.gradient(
+        b,
+        size * 0.28,
+        color.lerp(Color::WHITE, 0.16),
+        color,
+        vec2(0.0, 1.0),
+    );
     p.icon(b.center(), size * 0.6, icon, Color::WHITE);
 }
 
 /// Fill of a quiet inset well inside a block.
 pub fn inset_fill(ui: &Ui) -> Color {
-    if ui.surface.darkness() > 0.5 { Color::white(0.06) } else { Color::black(0.045) }
+    if ui.surface.darkness() > 0.5 {
+        Color::white(0.06)
+    } else {
+        Color::black(0.045)
+    }
 }
 
 /// Outline of a quiet inset well inside a block.
 pub fn inset_stroke(ui: &Ui) -> Color {
-    if ui.surface.darkness() > 0.5 { Color::white(0.08) } else { Color::black(0.06) }
+    if ui.surface.darkness() > 0.5 {
+        Color::white(0.08)
+    } else {
+        Color::black(0.06)
+    }
 }
 
 /// Error red that stays readable on a block in both appearances.
 pub fn danger(dark: bool) -> Color {
-    if dark { Color::hex(0xFF6B60) } else { Color::hex(0xD70015) }
+    if dark {
+        Color::hex(0xFF6B60)
+    } else {
+        Color::hex(0xD70015)
+    }
 }
 
 /// Error red for the surface `ui` draws on.
