@@ -46,6 +46,14 @@ struct State {
     last_move: f64,
 }
 
+// Compress only new wheel input. Compressing the remaining stretch every
+// frame makes an edge settle much faster on high refresh rate displays.
+fn rebound(over: f32, wheel: f32, limit: f32, dt: f32) -> f32 {
+    let displacement = if wheel != 0. { rubber_band(over, limit) } else { over.clamp(-limit, limit) };
+    let rest = displacement * (-dt * 14.).exp();
+    if rest.abs() < 0.4 { 0. } else { rest }
+}
+
 impl Default for ScrollArea {
     fn default() -> Self {
         Self::new()
@@ -198,10 +206,7 @@ impl ScrollArea {
             // Past the ends the target is pulled back, so it gives and returns.
             let over = ax.target - ax.target.clamp(0.0, max[a]);
             if over != 0.0 {
-                ax.target = ax.target.clamp(0.0, max[a]) + rubber_band(over, limit);
-                let back = (-dt * 11.0).exp();
-                let o = ax.target - ax.target.clamp(0.0, max[a]);
-                ax.target = ax.target.clamp(0.0, max[a]) + if o.abs() < 0.4 { 0.0 } else { o * back };
+                ax.target = ax.target.clamp(0.0, max[a]) + rebound(over, wheel[a], limit, dt);
                 ui.ctx.request_repaint();
             }
             if ax.offset.step_within(ax.target, Tuning::new(0.17, 1.0), dt, POINTS) {
@@ -281,7 +286,7 @@ impl ScrollArea {
         }
 
         // Scroll bars.
-        let recent = ui.ctx.time - s.last_move < 0.9;
+        let recent = s.last_move > 0. && ui.ctx.time - s.last_move < 0.9;
         let mut engaged = false;
         let mut bars = Vec::new();
         for a in 0..2 {
@@ -426,4 +431,19 @@ mod tests {
         assert_eq!(masks[0].parent, 0);
         assert!(masks[1..].iter().all(|m| m.parent == 1));
     }
+}
+
+#[test]
+fn edge_return_tracks_seconds() {
+    let at = |hz: i32| {
+        let dt = 1. / hz as f32;
+        let mut x = rebound(64., -64., 46., dt);
+        for _ in 1..hz / 10 {
+            x = rebound(x, 0., 46., dt);
+        }
+        x
+    };
+    assert!(at(60) > 1.);
+    assert!((at(60) - at(120)).abs() < 0.001);
+    assert!((at(60) - at(240)).abs() < 0.001);
 }

@@ -66,13 +66,14 @@ struct GShape {
     half: vec2f,
     radius: vec2f,
     power: f32,
-    tint_a: f32,
+    glyph: f32,
     tint: vec4f,
 };
 
 @group(0) @binding(3) var<storage, read> glasses: array<Glass>;
 @group(0) @binding(4) var<storage, read> gshapes: array<GShape>;
 @group(1) @binding(0) var backdrop: texture_2d<f32>;
+@group(2) @binding(0) var glyph_atlas: texture_2d<f32>;
 
 struct VOut {
     @builtin(position) pos: vec4f,
@@ -154,7 +155,12 @@ fn field_d(start: u32, count: u32, k: f32, p: vec2f) -> f32 {
 // end of the curved part.
 fn bevel(t: f32) -> f32 {
     let u = 1.0 - clamp(t, 0.0, 1.0);
-    return 1.0 - sqrt(max(1.0 - u * u, 0.0));
+    // Curvature gives the incident cosine. Snell's law limits the bend
+    // through the cap while preserving the displacement at the rim.
+    let cosine = sqrt(max(1.0 - u * u, 0.0));
+    let transmitted = sqrt(1.0 - 0.444444 * u * u);
+    let shear = u * (1.0 - 0.666667 * cosine / transmitted);
+    return mix(1.0 - cosine, shear * u, 0.41);
 }
 
 // Displacement along the outward normal at `depth` pixels below the outline.
@@ -206,14 +212,16 @@ fn sample_bg(p: vec2f, r: f32) -> vec3f {
         return textureSampleLevel(backdrop, samp, uv, lod).rgb;
     }
     let l0 = floor(lod);
-    let a = bicubic(uv, l0);
-    if (lod - l0 < 0.02) {
-        return a;
-    }
-    var first = a;
+    // A second cubic reconstruction of an almost sharp pixel adds
+    // ringing. The sampler already does the necessary bilinear lookup.
+    if (lod - l0 > 0.98) { return bicubic(uv, l0 + 1.0); }
+    var first: vec3f;
     if (l0 < 0.5) {
         first = textureSampleLevel(backdrop, samp, uv, 0.0).rgb;
+    } else {
+        first = bicubic(uv, l0);
     }
+    if (lod - l0 < 0.02) {return first;}
     return mix(first, bicubic(uv, min(l0 + 1.0, 5.0)), lod - l0);
 }
 
@@ -246,6 +254,55 @@ fn vs_half(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return o;
 }
 
+// Read exactly the texels of one glyph. Neighbours may belong to a
+// different run, so the bevel has zero coverage outside this rectangle.
+fn ink(q: vec2i, box: vec4i) -> f32 {
+    if (any(q < box.xy) || any(q >= box.zw)) { return 0.; }
+    return textureLoad(glyph_atlas, q, 0).r;
+}
+
+fn lettering(g: Glass, p: vec2f) -> vec4f {
+    var coverage = 0.;
+    var normal = vec2f(0.);
+    let step_px = max(1, i32(round(G.ppp)));
+    let dx = vec2i(step_px, 0);
+    let dy = vec2i(0, step_px);
+    for (var i = 0u; i < g.shape_count; i++) {
+        let s = gshapes[g.shape_start + i];
+        let local = p - s.center + s.half;
+        if (any(local < vec2f(0.)) || any(local >= 2. * s.half)) { continue; }
+        let box = vec4i(s.tint);
+        let q = box.xy + vec2i(local);
+        let a = ink(q, box);
+        if (a <= coverage) { continue; }
+        coverage = a;
+        if (G.quality < 1.5) {
+            normal = vec2f(ink(q - dx, box) - ink(q + dx, box),
+                           ink(q - dy, box) - ink(q + dy, box));
+        }
+    }
+    let alpha = coverage * g.opacity;
+    if (alpha == 0. || G.quality > 1.5) { return vec4f(g.tint.rgb * alpha, alpha); }
+    let t = (p.y - g.bounds.y) / max(g.bounds.w - g.bounds.y, 1.);
+    let n = normal * inverseSqrt(0.45 + dot(normal, normal));
+    let ray = p - (n * 0.76 + vec2f(0., (t - 0.5) * 0.42)) * g.inner_amount;
+    let uv = clamp(ray, vec2f(0.5), G.size - 0.5) / G.tex_size;
+    let transmitted = textureSampleLevel(backdrop, samp, uv, 0.).rgb;
+    let shine = dot(n, G.light);
+    let light_ink = smoothstep(0.3, 0.7, dot(g.tint.rgb, vec3f(0.21, 0.72, 0.07)));
+    // A broad sky reflection above a darker waist, with light returning
+    // through the foot of the stroke. Rotate the reflection with the light.
+    let x = (p.x - g.bounds.x) / max(g.bounds.z - g.bounds.x, 1.) - 0.5;
+    let horizon = t + x * 0.32 * G.light.x;
+    let silver = 0.67 + 0.23 * (1. - smoothstep(0.06, 0.57, horizon))
+                      + 0.20 * smoothstep(0.56, 1., horizon);
+    let body = mix(transmitted, g.tint.rgb, mix(0.84, silver, light_ink));
+    let bevel = 0.91 * smoothstep(0.03, 0.81, shine) + 0.52 * smoothstep(0.65, 0.82, -shine);
+    let highlight = min(1., g.rim * bevel);
+    let rgb = mix(body * (1. + 0.16 * min(shine, 0.)), vec3f(0.94, 0.98, 1.), highlight * mix(0.18, 1., light_ink));
+    return vec4f(rgb * alpha, alpha);
+}
+
 @fragment
 fn fs_half(in: VOut) -> @location(0) vec4f {
     return shade(glasses[in.i], in.p);
@@ -255,7 +312,9 @@ fn fs_half(in: VOut) -> @location(0) vec4f {
 fn fs(in: VOut) -> @location(0) vec4f {
     let g = glasses[in.i];
     let p = in.p;
-    return shade(g, p) * mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
+    let clip = mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
+    if (gshapes[g.shape_start].glyph > 0.) { return lettering(g, p) * clip; }
+    return shade(g, p) * clip;
 }
 
 // The glass at pixel `p`, premultiplied, before masks and clip.
@@ -302,10 +361,14 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let corner = g.dispersion * 2.0 * n.x * n.y * g.tint.y;
         let base = g.origin + (p - g.origin) / max(g.magnify, 0.05);
         let side = n.x * n.x * n.x * n.x;
-        let shift = lens(g, depth, side, 0.0);
+        var shift = 0.0;
         // How many backdrop pixels one screen pixel covers along the normal.
         // Near the rim this grows quickly, so those pixels are supersampled.
-        let foot = abs(1.0 - lens(g, depth + 0.5, side, 0.0) + lens(g, max(depth - 0.5, 0.0), side, 0.0));
+        var foot = 1.0;
+        if (depth < max(max(g.outer_height, g.inner_height), select(0.0, g.pinch_width, g.pinch > 0.0)) + 0.5) {
+            shift = lens(g, depth, side, 0.0);
+            foot = abs(1.0 - lens(g, depth + 0.5, side, 0.0) + lens(g, max(depth - 0.5, 0.0), side, 0.0));
+        }
         // The rim of real glass stays clearer than its body.
         var blur = g.blur * mix(0.45, 1.0, smoothstep(0.0, max(g.inner_height, 1.0), depth));
 
@@ -316,7 +379,8 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
             var wsum = vec3f(0.0);
             let rr = max(select(blur, 0.0, blur < 1.2), min(foot * 0.09, 2.0));
             // Wide rainbows need more steps to stay smooth.
-            let steps = select(8, 16, abs(corner) > 0.1);
+            let dense = G.quality < 0.5 && (spread > 1.8 || foot > 5.0);
+            let steps = select(4, select(8, 12, abs(corner) > 0.1), dense);
             for (var i = 0; i < steps; i++) {
                 let t = (f32(i) + 0.5) / f32(steps);
                 // Wavelength and sub pixel depth run through different orders.
@@ -397,9 +461,31 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         let halo = exp(-depth / max(2.0 * G.ppp, 0.8)) * min(g.inner_glow * 2.4, 0.6) * smoothstep(0.0, 0.5, far);
         let dir = (1.0 - 0.9 * g.dark_edge) * pow(near, 1.6) + pow(far, 1.2);
         let key = g.rim_base + (1.0 - g.rim_base) * min(dir, 1.0);
+        // Schlick reflectance with an air/glass boundary. The inner
+        // reflected band is on the opposite side of the turning surface.
+        let tilt = clamp(1.0 - depth / band_w, 0.0, 1.0);
+        let grazing = 1.0 - sqrt(max(1.0 - tilt * tilt, 0.0));
+        let f2 = grazing * grazing;
+        let fresnel = 0.04 + 0.96 * f2 * f2 * grazing;
+        let reflection = fresnel * (0.28 + 0.72 * facing * facing);
+        let shoulder = gauss((tilt - 0.55) * 5.0) * (0.06 * near + 0.11 * far);
+        let gleam = mix(0.58, 1.0, 1.0 - clamp(lum, 0.0, 1.0));
         let rim_rgb = mix(vec3f(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3f(1.0)), 0.25);
-        let rim_a = clamp(g.rim * (key * profile + dir * halo), 0.0, 1.0) * op;
+        let rim_a = clamp(g.rim * (key * profile + dir * halo + gleam * (reflection * tilt + shoulder)), 0.0, 1.0) * op;
         c = mix(c, rim_rgb, rim_a);
+
+        // Reflect a broad overhead strip on the shoulder. The reflection
+        // direction sweeps twice the angle of the local surface normal.
+        // A sharper, secondary return sits inside the opposite edge.
+        if (depth < band_w && g.rim > 0.01 && G.quality < 1.5) {
+            let reflected = 2.0 * tilt * (1.0 - grazing) * facing;
+            let source = smoothstep(0.62, 0.98, reflected);
+            let return_light = smoothstep(0.57, 0.97, -reflected);
+            let highlight = source * gauss((tilt - 0.73) * 9.0)
+                + return_light * gauss((tilt - 0.47) * 14.0) * 0.57;
+            let optical = clamp(g.rim * gleam * highlight * op * 0.32, 0.0, 0.42);
+            c = mix(c, rim_rgb, optical);
+        }
 
         c = mix(c, vec3f(1.0), g.brightness * op);
 
@@ -407,8 +493,14 @@ fn shade(g: Glass, p: vec2f) -> vec4f {
         // the rim nearby.
         if (g.glow > 0.001) {
             let q = (p - g.glow_pos) / max(g.glow_radius, 1.0);
-            let w = g.glow * exp(-dot(q, q) * 1.6);
-            c = mix(c, vec3f(1.0), clamp(w * mix(0.42, 0.30, g.tint.z) + w * profile * 0.6, 0.0, 1.0) * op);
+            // A curved shoulder concentrates the moving catchlight. Use
+            // the normal of the fused shape so a joined lens has no seam.
+            let radius2 = dot(q, q);
+            let incidence = max(dot(n, q) * inverseSqrt(max(radius2, 0.002)), 0.0);
+            let specular = incidence * incidence * tilt;
+            let caustic = specular * specular * gleam * g.rim;
+            let w = g.glow * exp(-radius2 * 1.6);
+            c = mix(c, vec3f(1.0), clamp(w * mix(0.42, 0.30, g.tint.z) + w * (profile * 0.6 + caustic * 0.66), 0.0, 1.0) * op);
         }
 
         let fade = smoothstep(0.0, 0.25, op);

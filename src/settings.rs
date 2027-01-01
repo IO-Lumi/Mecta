@@ -1,8 +1,5 @@
-//! Settings tab in the spirit of modern macOS System Settings: a persistent
-//! glass sidebar with categories on the left and grouped settings on the
-//! right. What the app looks like sits on top, its connection behaviour follows
-//! in Pro mode, and who made it and destructive actions close the list.
-
+//! Appearance, workspace and connection preferences. The navigation glass
+//! stays separate from the quieter list surfaces underneath.
 use std::time::Duration;
 
 use crate::feedback::Notify;
@@ -11,15 +8,14 @@ use rust_glass::context::Cursor;
 use rust_glass::prelude::*;
 use rust_glass::widgets::scroll::scroll_offset;
 
-use crate::about;
 use crate::appearance::{ACCENTS, accent_name_at, chosen_accent};
 use crate::background::{BackgroundInk, GRADIENTS, SOLIDS};
 use crate::blocks;
 use crate::i18n::{self, Language, tr};
 use crate::motion;
 use crate::state::{
-    APP_NAME, BackgroundMode, ConnectionMode, DnsMode, Engine, Experience, MaterialPreset,
-    SplitMode, SplitTunnel, VERSION, config_path,
+    BackgroundMode, ConnectionMode, DnsMode, Engine, Experience, MaterialPreset, SplitMode,
+    SplitTunnel,
 };
 use crate::widgets::{GlassButton, color_well, fit_text, gradient_chip, selection_ring, swatch};
 use crate::{Mecta, short};
@@ -104,14 +100,16 @@ fn header(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
     let shown = r.translate(vec2(0.0, motion::rise(k)));
     let title = ui.layout_text(
         tr("Настройки", "Settings"),
-        &TextStyle::new(ui.ctx.theme.title_size).weight(Weight::Bold),
+        &crate::widgets::display_style(ui.ctx.theme.title_size),
+    );
+    let at = vec2(shown.min.x, shown.center().y - title.size.y * 0.5);
+    crate::surprises::observe(
+        ui,
+        crate::surprises::Spot::Controls,
+        Rect::from_min_size(at, title.size),
     );
     motion::with_fade(ui, k, |ui| {
-        ui.painter().text(
-            vec2(shown.min.x, shown.center().y - title.size.y * 0.5),
-            &title,
-            ink.primary,
-        );
+        ui.painter().glass_text(at, &title, ink.primary);
     });
     let name = profile_name(app);
     let r = Rect::from_center_size(
@@ -138,15 +136,9 @@ fn header(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
 /// Wrap instead of hiding the last categories beyond a horizontal scroll edge.
 fn category_strip(ui: &mut Ui, app: &mut Mecta) {
     let width = ui.available_width();
-    let cols = if width < 570.0 {
-        3
-    } else if width < 730.0 {
-        4
-    } else {
-        5
-    };
+    let cols = if width < 410. { 3 } else { 5 };
     let rows = CATEGORIES.len().div_ceil(cols);
-    let h = if app.state.prefs.effects.compact {
+    let h = if app.state.prefs.effects.compact || width < 750. {
         35.0
     } else {
         40.0
@@ -219,23 +211,51 @@ fn category_strip(ui: &mut Ui, app: &mut Mecta) {
         let hover = ui
             .ctx
             .animate_bool(id.with("hover"), resp.hovered && !selected, Tuning::SNAP);
-        let text = ui.layout_text(
-            label,
-            &TextStyle::new(if w < 151.0 { 12.0 } else { 13.0 }).weight(Weight::Semibold),
+        let compact = w < 137.;
+        let title = if compact {
+            match i {
+                0 => tr("Тема", "Theme"),
+                8 => tr("Главная", "Home"),
+                3 => tr("Сеть", "Network"),
+                4 => tr("О Mecta", "About"),
+                9 => tr("Интерфейс", "Interface"),
+                _ => label,
+            }
+        } else {
+            label
+        };
+        let text = fit_text(
+            ui,
+            title,
+            &TextStyle::new(if compact { 12.5 } else { 13.5 }).weight(Weight::Semibold),
+            w - if compact { 6. } else { 26. },
         );
-        let fg = surface.text_color().fade(if selected { 1.0 } else { 0.84 });
-        let x = r.center().x - (text.size.x + 22.0) * 0.5;
+        let fg = if i == 6 && compact {
+            blocks::danger(dark)
+        } else {
+            surface.text_color().fade(if selected { 1. } else { 0.84 })
+        };
+        let x = r.center().x - (text.size.x + if compact { 0. } else { 22. }) * 0.5;
         let mut p = ui.painter();
-        if hover > 0.0 {
-            p.fill(r, 15.0, fg.alpha(0.07 * hover));
+        if hover > 0. {
+            p.fill(r, 15., fg.alpha(0.07 * hover));
         }
-        p.icon(
-            vec2(x + 7.0, r.center().y),
-            16.0,
-            *icon,
-            if i == 6 { blocks::danger(dark) } else { fg },
+        if !compact {
+            p.icon(
+                vec2(x + 7., r.center().y),
+                16.,
+                *icon,
+                if i == 6 { blocks::danger(dark) } else { fg },
+            );
+        }
+        p.text(
+            vec2(
+                x + if compact { 0. } else { 22. },
+                r.center().y - text.size.y * 0.5,
+            ),
+            &text,
+            fg,
         );
-        p.text(vec2(x + 22.0, r.center().y - text.size.y * 0.5), &text, fg);
         ui.focus_ring(id, r, 15.0);
         if resp.clicked && !selected {
             if i == 3 && !app.is_pro() {
@@ -247,8 +267,7 @@ fn category_strip(ui: &mut Ui, app: &mut Mecta) {
             } else {
                 app.settings_section = i;
             }
-            ui.ctx.set(Id::new("settings-section"), Spring::new(0.0));
-            motion::reset(ui.ctx);
+            motion::reset_detail(ui.ctx);
             ui.ctx.request_relayout();
         }
     }
@@ -256,19 +275,10 @@ fn category_strip(ui: &mut Ui, app: &mut Mecta) {
 }
 
 fn detail_column(ui: &mut Ui, app: &mut Mecta) {
-    let k = if ui.ctx.theme.reduce_motion {
-        1.0
-    } else {
-        ui.ctx
-            .animate(
-                Id::new("settings-section"),
-                1.0,
-                app.state.prefs.effects.spring(),
-            )
-            .clamp(0.0, 1.0)
-    };
-    ui.opacity *= k * k * (3.0 - 2.0 * k);
-    ui.space((1.0 - k) * 9.0);
+    motion::detail(ui.ctx);
+    let k = motion::reveal(ui.ctx, "detail");
+    ui.opacity *= 0.62 + 0.38 * motion::fade(k);
+    ui.space((1.0 - k) * 5.0);
     ui.spacing = if app.state.prefs.effects.compact {
         7.0
     } else {
@@ -279,17 +289,19 @@ fn detail_column(ui: &mut Ui, app: &mut Mecta) {
         1 => background_cards(ui, app),
         2 => profile_cards(ui, app),
         3 => connection_cards(ui, app),
-        4 => about_cards(ui, app),
+        4 => crate::terminal::page(ui, app),
         5 => authors_cards(ui),
         7 => effects(ui, app),
         8 => crate::customize::editor(ui, &mut app.state.prefs, &mut app.power_photo),
-        9 => crate::customize::interface(ui, &mut app.state.prefs),
+        9 => {
+            crate::customize::interface(ui, &mut app.state.prefs);
+            crate::diagnostics::settings(ui, app);
+        }
         _ => reset_cards(ui, app),
     }
 }
 
-/// A rounded grouped card with a known height. Keeps the liquid glass
-/// material while matching the inset grouped-list look of macOS settings.
+/// A measured group of rows on a single quiet content surface.
 fn grouped<R>(
     ui: &mut Ui,
     key: impl std::hash::Hash,
@@ -304,18 +316,7 @@ fn grouped<R>(
     ui.opacity = saved_opacity * motion::fade(k);
     let pad = vec2(16.0, 6.0);
     let inner = rect.shrink2(pad);
-    let surface = {
-        let id = ui.make_id(("settings-group", &key));
-        let mut m = ui.ctx.theme.thick;
-        m.rim *= 0.68;
-        m.shadow *= 0.52;
-        let mut glass = Glass::new(rect, 20.0, m);
-        // Keep the glass slightly quieter than the hero panels.
-        glass.brightness = (glass.brightness + 0.01).min(1.0);
-        let a = ui.ctx.prepare_glass(id, &mut glass, false);
-        ui.painter().glass(&glass);
-        a.surface()
-    };
+    let surface = ui.content_surface(rect, if height > 92. { 19. } else { 15. });
     let out = ui.in_rect(("settings-group-body", key), inner, |ui| {
         ui.surface = surface;
         ui.spacing = 0.0;
@@ -328,10 +329,15 @@ fn grouped<R>(
 /// Height of a category header above a grouped card, e.g. "Theme".
 pub(crate) fn group_caption(ui: &mut Ui, title: &str) {
     let width = ui.available_width();
-    let l = ui.layout_text(title, &TextStyle::new(13.5).weight(Weight::Semibold));
+    let l = ui.layout_text(title, &TextStyle::new(14.).weight(Weight::Semibold));
     let r = ui.allocate(vec2(width, l.size.y + 4.0));
+    crate::surprises::observe(
+        ui,
+        crate::surprises::Spot::Caption,
+        Rect::from_min_size(r.min, vec2(l.size.x + 6., r.height())),
+    );
     let k = motion::reveal(ui.ctx, ("settings-caption", title));
-    let c = ui.surface.secondary_color();
+    let c = ui.surface.text_color().fade(0.82);
     ui.painter().text(
         vec2(
             r.min.x + 4.0,
@@ -362,7 +368,8 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
     // Theme previews: Auto / Light / Dark.
     group_caption(ui, tr("Оформление", "Appearance"));
     let preview_h = 112.0;
-    grouped(ui, "look-theme", preview_h, |ui| {
+    let language_h = 64.0;
+    grouped(ui, "look-theme", preview_h + language_h, |ui| {
         let width = ui.available_width();
         let row = ui.allocate(vec2(width, preview_h - 12.0));
         let label = ui.layout_text(
@@ -377,7 +384,7 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
             text_c,
         );
         let hint = ui.layout_text(
-            tr("Авто при запуске", "Auto at launch"),
+            tr("Авто по системе", "Auto follows system"),
             &TextStyle::new(11.5),
         );
         ui.painter().text(
@@ -432,7 +439,13 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
                 } else {
                     Color::hex(0xF3F3F7)
                 };
-                p.fill(r, 11.0, bg);
+                if value.is_none() {
+                    let light = Color::hex(0xe8edfa);
+                    let dark = Color::hex(0x151d31);
+                    p.gradient(r, 11., light, dark, vec2(1., 0.35));
+                } else {
+                    p.fill(r, 11.0, bg);
+                }
                 let side = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(22.0, thumb_h - 10.0));
                 p.fill(
                     side,
@@ -496,7 +509,7 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
             ui.painter().text(
                 vec2(r.center().x - ll.size.x * 0.5, r.max.y + 6.0),
                 &ll,
-                if selected { accent } else { secondary },
+                if selected { text_c } else { secondary },
             );
             if resp.clicked {
                 app.state.prefs.system_theme = value.is_none();
@@ -516,12 +529,7 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
             }
             ui.focus_ring(id, r.expand(4.0), 14.0);
         }
-    });
-
-    // Interface language.
-    group_caption(ui, tr("Язык", "Language"));
-    let language_h = 74.0;
-    grouped(ui, "look-language", language_h, |ui| {
+        group_divider(ui, 0.);
         let width = ui.available_width();
         let row = ui.allocate(vec2(width, language_h - 12.0));
         let text_c = ui.surface.text_color();
@@ -558,8 +566,8 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
 
     // Accent color row.
     group_caption(ui, tr("Акцентный цвет", "Accent color"));
-    let height = 92.0;
-    grouped(ui, "look-accent", height, |ui| {
+    let height = 72.0;
+    grouped(ui, "look-accent", height + 116., |ui| {
         let width = ui.available_width();
         let row = ui.allocate(vec2(width, height - 12.0));
         let label = ui.layout_text(
@@ -636,9 +644,7 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
                 ring_color,
             );
         }
-    });
-
-    grouped(ui, "custom-accent", 58.0, |ui| {
+        group_divider(ui, 0.);
         ui.space(7.0);
         ui.horizontal(|ui| {
             ui.spacing = 10.0;
@@ -661,11 +667,8 @@ fn look_cards(ui: &mut Ui, app: &mut Mecta) {
             hex_label(ui, custom);
             ui.label(label);
         });
-    });
-
-    // Button and control fills.
-    group_caption(ui, tr("Заливки", "Fills"));
-    grouped(ui, "color-fills", 68.0, |ui| {
+        ui.space(5.);
+        group_divider(ui, 0.);
         settings_toggle(
             ui,
             tr("Цветные заливки", "Color fills"),
@@ -799,7 +802,7 @@ pub(crate) fn adjustment(
     unit: &str,
 ) {
     let r = ui.allocate(vec2(ui.available_width(), 48.0));
-    let width = (r.width() * 0.49).min(360.0);
+    let width = (r.width() * 0.44).min(350.0);
     let title = fit_text(
         ui,
         label,
@@ -841,33 +844,32 @@ pub(crate) fn adjustment(
 /// Live palette samples double as one-click theme controls. They only change
 /// colors, leaving the user's contrast, layout and quality intact.
 fn schemes(ui: &mut Ui, app: &mut Mecta) {
-    let choices = [
-        (tr("Полночь", "Midnight"), 0x0B1330, 0x293461, 0, true),
-        (tr("Хвоя", "Pine"), 0x071F24, 0x165555, 4, true),
-        (tr("Сирень", "Lilac"), 0xEADEFF, 0xC8D6FE, 1, false),
-        (tr("Персик", "Peach"), 0xFFF2D8, 0xFFCEBA, 2, false),
-    ];
-    let area = ui.allocate(vec2(ui.available_width(), 68.0));
-    let width = (area.width() - 24.0) / 4.0;
+    use crate::scene::SCHEMES;
+    let gap = 8.0;
+    let height = if ui.available_width() < 620. {
+        55.
+    } else {
+        78.
+    };
+    let area = ui.allocate(vec2(ui.available_width(), height * 2. + gap));
+    let width = (area.width() - 3. * gap) * 0.25;
     let prefs = &mut app.state.prefs;
-    let mut marker = None;
-    for (i, (name, from, to, accent, dark)) in choices.into_iter().enumerate() {
+    let mut picked = None;
+    for (i, scheme) in SCHEMES.into_iter().enumerate() {
         let r = Rect::from_min_size(
-            area.min + vec2(i as f32 * (width + 8.0), 0.0),
-            vec2(width, 68.0),
+            area.min
+                + vec2(
+                    (i % 4) as f32 * (width + gap),
+                    (i / 4) as f32 * (height + gap),
+                ),
+            vec2(width, height),
         );
         let id = ui.make_id(("scheme", i));
-        let selected = !prefs.system_theme
-            && prefs.dark == dark
-            && prefs.background == BackgroundMode::Gradient
-            && prefs.gradient_from == from
-            && prefs.gradient_to == to
-            && prefs.accent == accent
-            && prefs.accent_custom.is_none();
+        let active = scheme.selected(prefs);
         let response = ui.interact(id, r, Sense::Click);
         ui.ctx.focusable(id);
         if let Some(node) = ui.access(id, Role::RadioButton, r) {
-            node.label(name).selected(selected);
+            node.label(scheme.name()).selected(active);
         }
         if response.hovered {
             ui.ctx.cursor = Cursor::Pointer;
@@ -875,79 +877,87 @@ fn schemes(ui: &mut Ui, app: &mut Mecta) {
         let hover = ui
             .ctx
             .animate_bool(id.with("hover"), response.hovered, Tuning::SNAP);
-        let c = crate::appearance::accent_color(accent);
-        let fg = if dark {
+        let on = ui
+            .ctx
+            .animate_bool(id.with("on"), active, prefs.effects.spring())
+            .clamp(0., 1.);
+        let press = ui
+            .ctx
+            .animate_bool(id.with("down"), response.held, Tuning::PRESS);
+        let r = r.shrink(1.6 * press).translate(vec2(0., -hover * 1.5));
+        let accent = scheme.accent();
+        let ink = if scheme.dark {
             Color::WHITE
         } else {
-            Color::hex(0x18223d)
+            Color::hex(0x151b33)
         };
-        let title = ui.layout_text(name, &TextStyle::new(13.0).weight(Weight::Semibold));
+        let title = fit_text(
+            ui,
+            scheme.name(),
+            &TextStyle::new(13.).weight(Weight::Semibold),
+            width - 20.,
+        );
         let mut p = ui.painter();
-        p.gradient(r, 16.0, Color::hex(from), Color::hex(to), vec2(0.9, 0.35));
-        p.stroke(r.shrink(0.6), 16.0, 1.0, fg.alpha(0.17 + 0.38 * hover));
-        p.fill(
-            Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(32.0, 14.0)),
-            Corner::Capsule,
-            c,
-        );
-        p.fill(
-            Rect::from_min_size(r.min + vec2(49.0, 12.0), vec2(14.0, 14.0)),
-            Corner::Capsule,
-            fg.fade(0.42),
-        );
-        p.text(r.min + vec2(12.0, 37.0), &title, fg);
-        ui.focus_ring(id, r, 16.0);
-        if selected {
-            marker = Some((r, id, c));
+        if on > 0.01 {
+            p.shadow(r, 15., 9., accent.alpha(0.42 * on));
         }
+        p.ribbon(r, 15., scheme.inks(), hover * 0.8, 0.36, Vec2::ZERO);
+        if !scheme.dark {
+            p.fill(r, 15., Color::white(0.57));
+        }
+        p.gradient(
+            r,
+            15.,
+            ink.alpha(0.),
+            if scheme.dark {
+                Color::black(0.61)
+            } else {
+                Color::white(0.42)
+            },
+            vec2(0., 1.),
+        );
+        p.text(
+            vec2(r.min.x + 12., r.max.y - title.size.y - 8.),
+            &title,
+            ink,
+        );
+        let c = vec2(r.max.x - 18., r.min.y + 17.);
+        p.fill(
+            Rect::from_center_size(c, Vec2::splat(11. + 7. * on)),
+            Corner::Capsule,
+            accent,
+        );
+        p.stroke(
+            Rect::from_center_size(c, Vec2::splat(11. + 7. * on)),
+            Corner::Capsule,
+            1.,
+            Color::white(0.54),
+        );
+        p.stroke(r.shrink(0.5), 15., 1., ink.alpha(0.2 + 0.35 * hover));
+        if on > 0.01 {
+            p.icon(
+                c,
+                12.,
+                Icon::Check,
+                crate::appearance::on_color(accent).fade(on),
+            );
+            p.stroke(r.expand(1.5), 16., 2., accent.alpha(on));
+        }
+        ui.focus_ring(id, r.expand(3.), 17.);
         if response.clicked() {
-            prefs.dark = dark;
-            prefs.system_theme = false;
-            prefs.background = BackgroundMode::Gradient;
-            prefs.accent = accent;
-            prefs.accent_custom = None;
-            prefs.gradient_from = from;
-            prefs.gradient_to = to;
-            app.photos.cancel();
-            ui.ctx.request_relayout();
+            picked = Some(scheme);
         }
     }
-    if let Some((r, id, c)) = marker {
-        let highlight = if prefs.effects.morph && !ui.ctx.theme.reduce_motion {
-            ui.ctx.morph(Id::new("active-palette"), id, r)
-        } else {
-            r
-        };
-        let check = Rect::from_center_size(
-            vec2(highlight.max.x - 19.0, highlight.min.y + 19.0),
-            Vec2::splat(18.0),
-        );
-        let mut p = ui.painter();
-        p.stroke(highlight.shrink(1.0), 16.0, 2.0, c);
-        p.fill(check, Corner::Capsule, c);
-        p.icon(
-            check.center(),
-            12.0,
-            Icon::Check,
-            crate::appearance::on_color(c),
-        );
+    if let Some(scheme) = picked {
+        scheme.apply(prefs);
+        app.photos.cancel();
+        ui.ctx.request_relayout();
     }
 }
 
 fn effects(ui: &mut Ui, app: &mut Mecta) {
     group_caption(ui, tr("Цветовые схемы", "Color schemes"));
     schemes(ui, app);
-    grouped(ui, "spacing", 64.0, |ui| {
-        settings_toggle(
-            ui,
-            tr("Компактный режим", "Compact layout"),
-            tr(
-                "Меньше отступы и высота карточек",
-                "Smaller gaps and shorter cards",
-            ),
-            &mut app.state.prefs.effects.compact,
-        );
-    });
     group_caption(ui, tr("Качество графики", "Graphics quality"));
     let prefs = &mut app.state.prefs;
     let fx = &mut prefs.effects;
@@ -972,16 +982,60 @@ fn effects(ui: &mut Ui, app: &mut Mecta) {
             ),
             tr("Без теней стекла.", "Glass shadows are disabled."),
             tr(
-                "Облегчённое размытие, меньше движения и бликов.",
-                "Simplified blur with less motion and glare.",
+                "Меньше движения и бликов. По умолчанию до 30 кадров/с.",
+                "Reduced motion and glare. Defaults to 30 FPS.",
             ),
         ][fx.quality];
         ui.space(7.0);
         ui.styled_text(info, TextStyle::new(12.5), ui.surface.secondary_color());
     });
+    grouped(ui, "spacing", 118.0, |ui| {
+        let labels = [
+            tr("По экрану", "Display"),
+            "30",
+            "60",
+            "90",
+            "120",
+            "144",
+            "165",
+            "240",
+        ];
+        let limits = crate::state::Effects::LIMITS;
+        let mut selected = limits
+            .iter()
+            .position(|v| *v == fx.frame_limit)
+            .unwrap_or(0);
+        let row = ui.allocate(vec2(ui.available_width(), 48.));
+        let title = ui.layout_text(
+            tr("Частота кадров", "Frame rate"),
+            &TextStyle::new(14.).weight(Weight::Medium),
+        );
+        let color = ui.surface.text_color();
+        ui.painter().text(
+            vec2(row.min.x, row.center().y - title.size.y * 0.5),
+            &title,
+            color,
+        );
+        let menu = Rect::from_min_size(vec2(row.max.x - 180., row.min.y + 5.), vec2(180., 38.));
+        ui.in_rect("frame-cap", menu, |ui| {
+            ComboBox::new(&mut selected, &labels).width(180.).show(ui);
+        });
+        fx.frame_limit = limits[selected];
+        group_divider(ui, 0.);
+
+        settings_toggle(
+            ui,
+            tr("Компактный режим", "Compact layout"),
+            tr(
+                "Меньше отступы и высота карточек",
+                "Smaller gaps and shorter cards",
+            ),
+            &mut fx.compact,
+        );
+    });
     let material_labels = MaterialPreset::localized_labels();
     ui.collapsing(tr("Материалы", "Materials"), |ui| {
-        grouped(ui, "optics", 316.0, |ui| {
+        grouped(ui, "optics", 362.0, |ui| {
             let width = ui.available_width();
             let mut material = fx.material.index();
             ui.space(6.0);
@@ -1008,6 +1062,14 @@ fn effects(ui: &mut Ui, app: &mut Mecta) {
                 1.5,
                 "%",
             );
+            adjustment(
+                ui,
+                tr("Рассеяние света", "Light spill"),
+                &mut fx.glow,
+                0.,
+                1.5,
+                "%",
+            );
             adjustment(ui, tr("Тени", "Shadows"), &mut fx.shadows, 0.0, 1.5, "%");
             adjustment(
                 ui,
@@ -1020,7 +1082,7 @@ fn effects(ui: &mut Ui, app: &mut Mecta) {
         });
     });
     ui.collapsing(tr("Движение", "Motion"), |ui| {
-        grouped(ui, "motion", 224.0, |ui| {
+        grouped(ui, "motion", 382.0, |ui| {
             let mut animated = !*reduce_motion;
             let before = animated;
             settings_toggle(
@@ -1052,6 +1114,51 @@ fn effects(ui: &mut Ui, app: &mut Mecta) {
                 1.0,
                 "%",
             );
+            adjustment(
+                ui,
+                tr("Масса пружины", "Spring mass"),
+                &mut fx.mass,
+                0.65,
+                1.65,
+                "×",
+            );
+            adjustment(ui, tr("Каскад", "Stagger"), &mut fx.stagger, 0., 1.5, "×");
+            settings_toggle(
+                ui,
+                tr("Переходы", "Transitions"),
+                tr("Движение страниц и панелей", "Move pages and panels"),
+                &mut fx.morph,
+            );
+            settings_toggle(
+                ui,
+                tr("Параллакс", "Parallax"),
+                tr("Свет следует за указателем", "Light follows the pointer"),
+                &mut fx.parallax,
+            );
+        });
+    });
+    ui.collapsing(tr("Запуск", "Launch"), |ui| {
+        grouped(ui, "launch", if fx.launch { 120. } else { 68. }, |ui| {
+            settings_toggle(
+                ui,
+                tr("Анимация запуска", "Launch animation"),
+                tr("Esc пропускает анимацию", "Press Esc to skip"),
+                &mut fx.launch,
+            );
+            if fx.launch {
+                let w = ui.available_width();
+                ui.add(
+                    Segmented::new(
+                        &mut fx.launch_style,
+                        &[
+                            tr("Линза", "Lens"),
+                            tr("Капли", "Drops"),
+                            tr("Проявление", "Fade"),
+                        ],
+                    )
+                    .width(w),
+                );
+            }
         });
     });
     ui.collapsing(tr("Компоновка", "Layout"), |ui| {
@@ -1192,7 +1299,7 @@ fn background_cards(ui: &mut Ui, app: &mut Mecta) {
         if let Some(n) = ui.access(id, Role::Label, row) {
             n.label(tr("Оформление фона", "Background style"));
         }
-        let ctl_w = 330.0_f32.min((width - 90.0).max(180.0));
+        let ctl_w = 424.0_f32.min((width - 64.0).max(180.0));
         let ctl = Rect::from_min_size(
             vec2(row.max.x - ctl_w, row.center().y - 17.0),
             vec2(ctl_w, 34.0),
@@ -1225,10 +1332,81 @@ fn background_cards(ui: &mut Ui, app: &mut Mecta) {
                     BackgroundMode::Gradient => gradient_options(ui, app),
                     BackgroundMode::Solid => solid_options(ui, app),
                     BackgroundMode::Photo => photo_options(ui, app),
+                    BackgroundMode::Live => {
+                        let prefs = &app.state.prefs;
+                        crate::wallpaper::preview(ui, well, prefs.wallpaper.index, prefs);
+                    }
                 }
             },
         );
     });
+    if app.state.prefs.background == BackgroundMode::Live {
+        let prefs = &mut app.state.prefs;
+        crate::wallpaper::gallery(ui, prefs);
+        group_caption(ui, tr("Воспроизведение", "Playback"));
+        grouped(ui, "live-playback", 268., |ui| {
+            let w = ui.available_width();
+            ui.space(7.);
+            let mut mode = prefs.effects.ambience as usize;
+            ui.add(
+                Segmented::new(
+                    &mut mode,
+                    &[
+                        tr("Стоп", "Still"),
+                        tr("При движении", "Reactive"),
+                        tr("Всегда", "Continuous"),
+                    ],
+                )
+                .width(w),
+            );
+            use crate::state::Ambience::*;
+            prefs.effects.ambience = [Still, Reactive, Continuous][mode];
+            let paper = &mut prefs.wallpaper;
+            adjustment(ui, tr("Скорость", "Speed"), &mut paper.speed, 0.1, 2., "×");
+            adjustment(
+                ui,
+                tr("Детализация", "Detail"),
+                &mut paper.detail,
+                0.1,
+                1.,
+                "%",
+            );
+            ui.add(
+                Segmented::new(
+                    &mut paper.quality,
+                    &[
+                        tr("Авто", "Auto"),
+                        tr("Экономно", "Efficient"),
+                        tr("Высокое", "High"),
+                    ],
+                )
+                .width(w),
+            );
+            ui.space(12.);
+            ui.horizontal(|ui| {
+                ui.spacing = 10.;
+                let mut colors = paper.colors(paper.index);
+                let a = color_well(ui, &mut colors[0], tr("Свет", "Light"));
+                let b = color_well(ui, &mut colors[1], tr("Тень", "Shade"));
+                if a || b {
+                    paper.recolor(Some(colors));
+                }
+                if paper.custom()
+                    && ui
+                        .add(GlassButton::new(tr("Вернуть цвета", "Reset colors")).small())
+                        .clicked()
+                {
+                    paper.recolor(None);
+                }
+            });
+        });
+        if prefs.reduce_motion || prefs.effects.quality == 3 {
+            ui.caption(tr(
+                "Движение отключено в разделе «Эффекты».",
+                "Motion is disabled in Effects.",
+            ));
+        }
+    }
     if app.state.prefs.background == BackgroundMode::Solid && app.state.prefs.solid_auto {
         grouped(ui, "ambient", 68.0, |ui| {
             settings_toggle(
@@ -2422,224 +2600,11 @@ fn authors_cards(ui: &mut Ui) {
             )
             .clicked()
         {
-            ui.ctx.copy_text("https://github.com/IO-Lumi/Mecta");
+            ui.ctx.copy_text(crate::support::REPOSITORY);
             ui.ctx
                 .notify(Some(Icon::Check), tr("Ссылка скопирована", "Link copied"));
         }
     });
-}
-
-fn about_cards(ui: &mut Ui, app: &mut Mecta) {
-    app.brand.ensure_about(ui.ctx);
-    group_caption(ui, "Mecta");
-    let brand_h = 118.0;
-    grouped(ui, "about-brand", brand_h, |ui| {
-        about_brand(ui, app);
-    });
-
-    group_caption(ui, "HWID");
-    grouped(ui, "about-hwid", 92.0, |ui| {
-        let Some(result) = &app.brand.hwid else {
-            ui.label(tr("Загрузка…", "Loading…"));
-            return;
-        };
-        match result {
-            Ok(id) => {
-                ui.styled_text(id, TextStyle::new(13.0), ui.surface.text_color());
-                ui.space(5.0);
-                if ui
-                    .add(
-                        GlassButton::new(tr("Копировать HWID", "Copy HWID"))
-                            .icon(Icon::Copy)
-                            .small(),
-                    )
-                    .clicked()
-                {
-                    ui.ctx.copy_text(id.clone());
-                    ui.ctx
-                        .notify(Some(Icon::Check), tr("HWID скопирован", "HWID copied"));
-                }
-            }
-            Err(err) => {
-                ui.styled_text(err, TextStyle::new(12.0), ui.surface.secondary_color());
-            }
-        }
-    });
-
-    group_caption(ui, tr("Файл настроек", "Settings file"));
-    let path = config_path().display().to_string();
-    let file_h = 96.0;
-    grouped(ui, "about-file", file_h, |ui| {
-        let width = ui.available_width();
-        let secondary = ui.surface.secondary_color();
-        let label = ui.layout_text(
-            "config.json",
-            &TextStyle::new(13.5).weight(Weight::Semibold),
-        );
-        let lr = ui.allocate(vec2(width, label.size.y + 2.0));
-        ui.painter()
-            .text(vec2(lr.min.x + 1.0, lr.min.y), &label, secondary);
-        let path_l = fit_text(ui, &path, &TextStyle::new(12.0), width);
-        let pr = ui.allocate(path_l.size);
-        ui.painter().text(pr.min, &path_l, secondary.fade(0.85));
-        ui.space(2.0);
-        let bl = ui.layout_text(
-            tr("Копировать путь", "Copy path"),
-            &TextStyle::new(12.0).weight(Weight::Semibold),
-        );
-        let bw = bl.size.x + 7.0 + 14.0 + 22.0;
-        let bh = ui.ctx.theme.control_height * 0.8;
-        let button_rect =
-            Rect::from_min_size(vec2(ui.max_rect.max.x - bw, ui.cursor.y), vec2(bw, bh));
-        ui.in_rect("about-copy", button_rect, |ui| {
-            if ui
-                .add(
-                    GlassButton::new(tr("Копировать путь", "Copy path"))
-                        .icon(Icon::Copy)
-                        .small()
-                        .width(bw),
-                )
-                .on_hover_text(
-                    ui,
-                    tr(
-                        "Скопировать путь к config.json",
-                        "Copy the path to config.json",
-                    ),
-                )
-                .clicked()
-            {
-                ui.ctx.copy_text(path.clone());
-                ui.ctx
-                    .notify(Some(Icon::Check), tr("Путь скопирован", "Path copied"));
-            }
-        });
-        ui.space(bh);
-    });
-    if let Some(banner) = app.brand.svg {
-        let w = ui.available_width();
-        let r = ui.allocate(vec2(w, (w / banner.aspect()).min(222.0)));
-        about::draw_svg(ui, &banner, r, 18.0);
-    }
-    if app.brand.fallback {
-        ui.label(tr(
-            "Ошибка в about.svg. Использован встроенный баннер.",
-            "Invalid about.svg. Using the built-in banner.",
-        ));
-    }
-}
-
-/// Brand row: the app mark, the clickable name with the shake easter egg,
-/// tagline and version.
-fn about_brand(ui: &mut Ui, app: &mut Mecta) {
-    let width = ui.available_width();
-    let accent = ui.ctx.theme.accent;
-    let accent_fill = ui.ctx.theme.fill(accent);
-    let brand_end = ui.ctx.theme.fill(Color::hex(0x7C3AED));
-    let brand_ink = if ui.ctx.theme.color_fills {
-        Color::WHITE
-    } else {
-        crate::appearance::on_color(accent_fill)
-    };
-    let text_color = ui.surface.text_color();
-    let secondary = ui.surface.secondary_color();
-
-    let logo_size = 56.0_f32;
-    let row = ui.allocate(vec2(width, 56.0));
-    let name = ui.layout_text(APP_NAME, &TextStyle::new(21.0).weight(Weight::Bold));
-    let tagline = ui.layout_text(
-        tr(
-            "Подписки и подключение в стекле",
-            "Subscriptions and connection in glass",
-        ),
-        &TextStyle::new(13.0),
-    );
-    let version = ui.layout_text(
-        &if i18n::is_english() {
-            format!("Version {VERSION}")
-        } else {
-            format!("Версия {VERSION}")
-        },
-        &TextStyle::new(12.0),
-    );
-    let text_h = name.size.y + 2.0 + tagline.size.y + 1.0 + version.size.y;
-    let logo_radius = (logo_size * 0.235).min(16.0);
-    let logo_rect = Rect::from_min_size(
-        vec2(row.min.x + 1.0, row.center().y - logo_size * 0.5),
-        Vec2::splat(logo_size),
-    );
-    {
-        let mut p = ui.painter();
-        p.shadow(
-            logo_rect.translate(vec2(0.0, 4.0)),
-            logo_radius,
-            12.0,
-            Color::black(0.30),
-        );
-        if let Some(image) = app.brand.logo {
-            p.image(
-                logo_rect,
-                logo_radius,
-                image,
-                rect(0.0, 0.0, 1.0, 1.0),
-                Color::WHITE,
-            );
-            p.gradient(
-                logo_rect,
-                logo_radius,
-                Color::white(0.16),
-                Color::white(0.0),
-                vec2(0.3, 0.7),
-            );
-            p.stroke(logo_rect, logo_radius, 1.2, Color::white(0.30));
-        } else {
-            p.gradient(
-                logo_rect,
-                logo_radius,
-                accent_fill.lerp(Color::WHITE, 0.26),
-                brand_end,
-                vec2(0.25, 1.0),
-            );
-            p.stroke(logo_rect, logo_radius, 1.0, Color::white(0.30));
-            p.icon(logo_rect.center(), logo_size * 0.52, Icon::Flash, brand_ink);
-        }
-    }
-
-    let x = logo_rect.max.x + 14.0;
-    let text_top = row.center().y - text_h * 0.5;
-    let name_rect = Rect::from_min_size(vec2(x, text_top), name.size);
-    let name_id = ui.make_id("about-name");
-    let name_resp = ui.interact(name_id, name_rect.expand2(vec2(5.0, 3.0)), Sense::Click);
-    if name_resp.hovered {
-        ui.ctx.cursor = Cursor::Pointer;
-    }
-    ui.ctx.focusable(name_id);
-    if let Some(node) = ui.access(name_id, Role::Button, name_rect) {
-        node.label(APP_NAME)
-            .value(tr("Нажмите, чтобы встряхнуть", "Click to shake"));
-    }
-    let hover = ui
-        .ctx
-        .animate_bool(name_id.with("hover"), name_resp.hovered, Tuning::SNAP);
-    let shake = about::shake_offset(ui, name_id, name_resp.clicked(), ui.ctx.theme.reduce_motion);
-    {
-        let mut p = ui.painter();
-        if hover > 0.01 {
-            p.fill(
-                name_rect
-                    .expand2(vec2(8.0, 2.0))
-                    .translate(vec2(shake, 0.0)),
-                8.0,
-                accent_fill.alpha(0.14 * hover),
-            );
-        }
-        p.text(vec2(x + shake, text_top), &name, text_color);
-        p.text(vec2(x, text_top + name.size.y + 2.0), &tagline, secondary);
-        p.text(
-            vec2(x, text_top + name.size.y + 2.0 + tagline.size.y + 1.0),
-            &version,
-            secondary.fade(0.72),
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------

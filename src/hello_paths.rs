@@ -187,78 +187,142 @@ pub const HELLO_VECTORS: &[HelloVector] = &[
     },
 ];
 
-/// Length of one stroke in view box units, with curves approximated by chords.
-fn path_length(d: &str) -> f32 {
-    use resvg::tiny_skia::{PathSegment, Point};
-    use resvg::usvg::{Node, Options, Tree};
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{VIEW_W}" height="{VIEW_H}"><path d="{d}" fill="none" stroke="black"/></svg>"#
-    );
-    let Ok(tree) = Tree::from_str(&svg, &Options::default()) else {
-        return 0.0;
-    };
-    let Some(Node::Path(path)) = tree.root().children().first() else {
-        return 0.0;
-    };
-    let mut total = 0.0;
-    let mut at = Point::zero();
-    let mut first = Point::zero();
-    for segment in path.data().segments() {
-        // Control points as a cubic; lines are the degenerate case.
-        let (a, b, end) = match segment {
-            PathSegment::MoveTo(p) => {
-                at = p;
-                first = p;
-                continue;
-            }
-            PathSegment::LineTo(p) => (at, p, p),
-            PathSegment::QuadTo(c, p) => (
-                Point::from_xy(
-                    at.x + (c.x - at.x) * 2.0 / 3.0,
-                    at.y + (c.y - at.y) * 2.0 / 3.0,
-                ),
-                Point::from_xy(p.x + (c.x - p.x) * 2.0 / 3.0, p.y + (c.y - p.y) * 2.0 / 3.0),
-                p,
-            ),
-            PathSegment::CubicTo(a, b, p) => (a, b, p),
-            PathSegment::Close => (at, first, first),
-        };
-        let start = at;
-        for i in 1..=32 {
-            let t = i as f32 / 32.0;
-            let u = 1.0 - t;
-            let mix = |p0: f32, p1: f32, p2: f32, p3: f32| {
-                u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
-            };
-            let next = Point::from_xy(mix(start.x, a.x, b.x, end.x), mix(start.y, a.y, b.y, end.y));
-            total += (next.x - at.x).hypot(next.y - at.y);
-            at = next;
-        }
-    }
-    total
+use resvg::tiny_skia::{PathSegment, Point};
+use resvg::usvg::{Node, Options, Tree};
+use rust_glass::Painter;
+use rust_glass::prelude::*;
+
+struct Segment {
+    from: Vec2,
+    to: Vec2,
+    end: f32,
 }
 
-/// Builds an SVG document for a single greeting at animation progress `p` in `0.0..=1.0`.
-/// Strokes are revealed one after another with `stroke-dashoffset`.
-pub fn build_hello_svg(vec: &HelloVector, progress: f32, color: &str) -> String {
-    let p = progress.clamp(0.0, 1.0);
-    let n = vec.paths.len().max(1) as f32;
-    let mut body = String::with_capacity(4096);
-    for (i, d) in vec.paths.iter().enumerate() {
-        let start = i as f32 / n;
-        let end = (i + 1) as f32 / n;
-        let local = ((p - start) / (end - start)).clamp(0.0, 1.0);
-        if local <= 0.001 {
-            continue;
+/// Flatten the selected word once. The GPU draws only the visible prefix,
+/// without parsing SVG, rasterising or uploading a new image each frame.
+pub struct Lettering {
+    segments: Vec<Segment>,
+    bounds: Rect,
+    length: f32,
+}
+
+impl Lettering {
+    pub fn new(word: &HelloVector) -> Self {
+        let mut out = Self {
+            segments: vec![],
+            bounds: Rect {
+                min: Vec2::splat(f32::MAX),
+                max: Vec2::splat(f32::MIN),
+            },
+            length: 0.,
+        };
+        let point = |p: Point| vec2(p.x, p.y);
+        for d in word.paths {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{VIEW_W}" height="{VIEW_H}"><path d="{d}" fill="none" stroke="white"/></svg>"#
+            );
+            let Ok(tree) = Tree::from_str(&svg, &Options::default()) else {
+                continue;
+            };
+            let Some(Node::Path(path)) = tree.root().children().first() else {
+                continue;
+            };
+            let mut start = Vec2::ZERO;
+            let mut at = start;
+            for segment in path.data().segments() {
+                let (a, b, end) = match segment {
+                    PathSegment::MoveTo(p) => {
+                        at = point(p);
+                        start = at;
+                        continue;
+                    }
+                    PathSegment::LineTo(p) => (at, point(p), point(p)),
+                    PathSegment::QuadTo(c, p) => (
+                        at.lerp(point(c), 2. / 3.),
+                        point(p).lerp(point(c), 2. / 3.),
+                        point(p),
+                    ),
+                    PathSegment::CubicTo(a, b, p) => (point(a), point(b), point(p)),
+                    PathSegment::Close => (at, start, start),
+                };
+                let base = at;
+                let bends = (base - a * 2. + b)
+                    .length()
+                    .max((a - b * 2. + end).length());
+                let n = if a == base && b == end {
+                    1
+                } else {
+                    (bends.sqrt() * 1.7).ceil().clamp(2., 40.) as u32
+                };
+                for i in 1..=n {
+                    let t = i as f32 / n as f32;
+                    let u = 1. - t;
+                    let next = base * (u * u * u)
+                        + a * (3. * u * u * t)
+                        + b * (3. * u * t * t)
+                        + end * (t * t * t);
+                    let length = (next - at).length();
+                    if length > 0.001 {
+                        out.bounds.min = out.bounds.min.min(at).min(next);
+                        out.bounds.max = out.bounds.max.max(at).max(next);
+                        out.length += length;
+                        out.segments.push(Segment {
+                            from: at,
+                            to: next,
+                            end: out.length,
+                        });
+                    }
+                    at = next;
+                }
+            }
         }
-        // usvg ignores `pathLength`, so the dash needs the real length.
-        let len = path_length(d);
-        let dash_offset = (1.0 - local) * len;
-        body.push_str(&format!(
-            r#"<path d="{d}" fill="none" stroke="{color}" stroke-width="{STROKE_WIDTH}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{len:.2} {len:.2}" stroke-dashoffset="{dash_offset:.2}"/>"#,
-        ));
+        out
     }
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{VIEW_W}" height="{VIEW_H}" viewBox="0 0 {VIEW_W} {VIEW_H}">{body}</svg>"#
-    )
+
+    pub fn draw(&self, p: &mut Painter, area: Rect, progress: f32, color: Color, glow: Color) {
+        if self.segments.is_empty() || progress <= 0. {
+            return;
+        }
+        let scale = (area.width() / (self.bounds.width() + STROKE_WIDTH))
+            .min(area.height() / (self.bounds.height() + STROKE_WIDTH));
+        let origin = area.center() - self.bounds.center() * scale;
+        let width = STROKE_WIDTH * scale;
+        let limit = self.length * progress;
+        let mut covered = 0.;
+        for seg in &self.segments {
+            let t = ((limit - covered) / (seg.end - covered)).min(1.);
+            let tip = origin + seg.from.lerp(seg.to, t) * scale;
+            p.line(origin + seg.from * scale, tip, width, color);
+            if seg.end >= limit {
+                if progress < 1. {
+                    let pen = Rect::from_center_size(tip, Vec2::splat(width * 1.35));
+                    p.shadow(pen, Corner::Capsule, width * 1.6, glow);
+                    p.fill(pen, Corner::Capsule, color);
+                }
+                break;
+            }
+            covered = seg.end;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_greetings_have_continuous_pen_distance() {
+        for word in HELLO_VECTORS {
+            let path = Lettering::new(word);
+            assert!(
+                path.bounds.is_positive() && path.length > 100.,
+                "{}",
+                word.lang
+            );
+            assert!(
+                path.segments
+                    .windows(2)
+                    .all(|pair| pair[0].end < pair[1].end)
+            );
+        }
+    }
 }

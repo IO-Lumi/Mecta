@@ -11,6 +11,7 @@ mod background;
 mod blocks;
 mod config;
 mod customize;
+mod diagnostics;
 mod feedback;
 mod hello_paths;
 mod home;
@@ -23,11 +24,16 @@ mod onboarding;
 mod pro;
 mod processes;
 mod runtime;
+mod scene;
 mod settings;
 mod shell;
 mod state;
 mod subscription;
+mod support;
+mod surprises;
+mod terminal;
 mod tray;
+mod wallpaper;
 mod widgets;
 
 use crate::feedback::Notify;
@@ -71,12 +77,12 @@ pub struct Editor {
 /// The whole application state.
 pub struct Mecta {
     pub(crate) state: Persisted,
-    /// The selected dock tab: 0 Home, 1 Settings.
+    developer: Option<Box<diagnostics::Developer>>,
+    secrets: surprises::EasterEggEngine,
+    /// The selected dock tab: 0 Home, 1 Settings, 2 Support.
     pub(crate) tab: usize,
     /// Last frame's tab, for choosing the slide direction on a spring switch.
     last_tab: usize,
-    /// Direction of the last tab change: +1 to the right, -1 to the left.
-    tab_dir: f32,
     /// Spring that gives scrolling a soft elastic follow-through.
     scroll_spring: Spring,
     /// Current scroll spring value, applied to the page on the next frame.
@@ -111,7 +117,8 @@ pub struct Mecta {
     system_dark: Option<bool>,
     pub(crate) horizon: Option<ImageId>,
     aurora: Option<ImageId>,
-    horizon_rx: Option<std::sync::mpsc::Receiver<[about::Pixels; 2]>>,
+    art_rx: Option<std::sync::mpsc::Receiver<(usize, about::Pixels)>>,
+    art_requested: u8,
     startup: Option<std::sync::mpsc::Receiver<Result<Persisted, String>>>,
     load_error: Option<String>,
     icon: Option<WindowIcon>,
@@ -123,20 +130,18 @@ pub struct Mecta {
     first_frame: bool,
     /// Decoded background photo uploaded to the GPU, if any.
     pub(crate) photo: Option<LoadedPhoto>,
-    /// App logo and the custom SVG banner shown in About.
+    /// Shared icon texture and local installation details.
     pub(crate) brand: about::BrandAssets,
     /// Photo path the upload state belongs to, including failed attempts.
     photo_loaded_path: Option<PathBuf>,
     /// Why the chosen photo could not be shown, if it failed.
     pub(crate) photo_error: Option<String>,
-    /// Onboarding step: 0 hello, 1 mode and profile name.
+    /// Onboarding step: 0 greeting, 1 profile, 2 Pro options.
     pub(crate) onboarding_step: u8,
     /// Animated hand-off between onboarding steps, if one is running.
     pub(crate) onboarding_transition: Option<onboarding::Transition>,
-    /// Start of the closing onboarding animation, in context seconds.
-    pub(crate) onboarding_exit_at: Option<f64>,
-    /// Start of the onboarding loading step, in context seconds.
-    pub(crate) onboarding_load_at: Option<f64>,
+    /// Roll back unconfirmed Pro choices when returning to the profile step.
+    pub(crate) onboarding_original: Option<state::ConnectionPrefs>,
     /// Context time when the greeting loop last started from "hello".
     pub(crate) onboarding_hello_at: f64,
     /// Start of the soft veil that fades out while the app appears.
@@ -178,6 +183,7 @@ pub struct Mecta {
     tray: Option<tray::Tray>,
     /// Hash of the last tray state to avoid rebuilding menus every frame.
     tray_signature: Option<u64>,
+    tray_lists: Vec<std::sync::Weak<Vec<state::Server>>>,
     /// Whether the window is currently shown.
     window_visible: bool,
     /// The tray Quit item asked the app to exit.
@@ -221,8 +227,14 @@ impl Mecta {
                         .active_profile()
                         .map(|p| p.name.clone())
                         .unwrap_or_default();
-                    self.onboarding_hello_at = ctx.time;
-                    motion::reset(ctx);
+                    self.onboarding_hello_at = ctx.motion.time;
+                    // A stored dock or right sidebar must not fly in from
+                    // the default left sidebar during asynchronous launch.
+                    self.nav_dock_target =
+                        f32::from(self.state.prefs.nav_layout == NavLayout::Dock);
+                    self.nav_right_target = f32::from(self.state.prefs.home.sidebar_right);
+                    self.nav_dock.set(self.nav_dock_target);
+                    self.nav_right.set(self.nav_right_target);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     background::draw(ctx, &self.state.prefs, None);
@@ -285,7 +297,6 @@ impl Mecta {
             last_tab: state.prefs.home.start_tab,
             settings_section: state.prefs.home.start_section,
             state,
-            tab_dir: 1.0,
             scroll_spring: Spring::new(0.0),
             scroll_pulse: 0.0,
             last_scroll: 0.0,
@@ -313,12 +324,15 @@ impl Mecta {
             hello_cache: Default::default(),
             dns_draft: None,
             startup: None,
+            developer: None,
+            secrets: Default::default(),
             load_error: None,
             icon: None,
             system_dark: None,
             horizon: None,
             aurora: None,
-            horizon_rx: None,
+            art_rx: None,
+            art_requested: 0,
             launch_at: None,
             running_since: None,
             first_frame: true,
@@ -328,8 +342,7 @@ impl Mecta {
             photo_error: None,
             onboarding_step: 0,
             onboarding_transition: None,
-            onboarding_exit_at: None,
-            onboarding_load_at: None,
+            onboarding_original: None,
             onboarding_hello_at: 0.0,
             onboarding_veil_at: None,
             onboarding_name: String::new(),
@@ -352,6 +365,7 @@ impl Mecta {
             profile_add_request: false,
             tray: None,
             tray_signature: None,
+            tray_lists: Vec::new(),
             window_visible: true,
             quitting: false,
             nav_dock: Spring::new(nav_dock),
@@ -508,6 +522,57 @@ impl Mecta {
     /// Executables found by the last process refresh.
     pub(crate) fn running_processes(&self) -> &[processes::RunningProcess] {
         &self.running_processes
+    }
+
+    /// Decode exactly the selected illustration, once. A style change while
+    /// decoding queues at most one more worker, even during rapid input.
+    fn pump_art(&mut self, ctx: &mut Context) {
+        if let Some(rx) = &self.art_rx {
+            match rx.try_recv() {
+                Ok((style, image)) => {
+                    let id = image.ok().map(|(w, h, pixels)| ctx.add_image(w, h, pixels));
+                    if style == 0 {
+                        self.aurora = id;
+                    } else {
+                        self.horizon = id;
+                    }
+                    self.art_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if self.waker.is_none() {
+                        ctx.request_repaint_after(Duration::from_millis(32));
+                    }
+                    return;
+                }
+                Err(_) => self.art_rx = None,
+            }
+        }
+        let style = self.state.prefs.home.style;
+        if !self.state.onboarded
+            || self.tab != 0
+            || !matches!(style, 0 | 2)
+            || self.art_requested & (1 << style) != 0
+        {
+            return;
+        }
+        self.art_requested |= 1 << style;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.art_rx = Some(rx);
+        let wake = ctx.waker();
+        std::thread::spawn(move || {
+            let source = if style == 0 {
+                include_str!("../assets/aurora.svg")
+            } else {
+                include_str!("../assets/horizon.svg")
+            };
+            let _ = tx.send((style, about::render_svg(source)));
+            if let Some(w) = wake {
+                w.wake();
+            }
+        });
+        if self.waker.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(32));
+        }
     }
 
     fn ensure_photo(&mut self, ctx: &mut Context) {
@@ -1095,6 +1160,19 @@ impl Mecta {
         ctx.request_relayout();
     }
 
+    /// Weak references prevent address reuse without retaining removed server
+    /// data. Arc::make_mut dissociates them on edits, including in-place renames.
+    fn tray_lists_current(&self) -> bool {
+        self.tray_lists.len() == self.state.subscriptions.len()
+            && self
+                .tray_lists
+                .iter()
+                .zip(&self.state.subscriptions)
+                .all(|(seen, sub)| {
+                    std::ptr::eq(seen.as_ptr(), std::sync::Arc::as_ptr(&sub.servers))
+                })
+    }
+
     /// Keeps the tray menu and tooltip in sync with the current state.
     fn sync_tray(&mut self) {
         if self.tray.is_none() {
@@ -1125,16 +1203,20 @@ impl Mecta {
                 .hash(&mut hash);
             for sub in &self.state.subscriptions {
                 (sub.id, &sub.name, sub.selected_server, sub.servers.len()).hash(&mut hash);
-                for server in sub.servers.iter() {
-                    (server.id, &server.name, server.is_valid()).hash(&mut hash);
-                }
             }
             hash.finish()
         };
-        if self.tray_signature == Some(signature) {
+        if self.tray_signature == Some(signature) && self.tray_lists_current() {
             return;
         }
         self.tray_signature = Some(signature);
+        self.tray_lists.clear();
+        self.tray_lists.extend(
+            self.state
+                .subscriptions
+                .iter()
+                .map(|s| std::sync::Arc::downgrade(&s.servers)),
+        );
         let state = tray::State {
             english: i18n::is_english(),
             onboarded: self.state.onboarded,
@@ -1178,10 +1260,9 @@ impl Mecta {
         if visible {
             ctx.show_window();
             if !was_visible {
-                ctx.set(Id::new("page-appear"), Spring::new(0.0));
-                motion::reset(ctx);
                 if self.state.prefs.effects.launch && !ctx.theme.reduce_motion {
-                    self.launch_at = Some(ctx.time);
+                    motion::reset(ctx);
+                    self.launch_at = Some(ctx.motion.time);
                 }
                 ctx.request_repaint();
             }
@@ -1368,18 +1449,6 @@ impl App for Mecta {
     fn setup(&mut self, ctx: &mut Context) {
         i18n::set(self.state.prefs.language);
         self.waker = ctx.waker();
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        self.horizon_rx = Some(rx);
-        let waker = ctx.waker();
-        std::thread::spawn(move || {
-            let _ = tx.send([
-                about::render_svg(include_str!("../assets/horizon.svg")),
-                about::render_svg(include_str!("../assets/aurora.svg")),
-            ]);
-            if let Some(w) = waker {
-                w.wake();
-            }
-        });
         widgets::load_fonts(ctx);
         self.ensure_photo(ctx);
         if let Some(icon) = self.icon.take().or_else(app_window_icon) {
@@ -1409,47 +1478,34 @@ impl App for Mecta {
             self.save();
         }
 
-        if let Some(rx) = &self.horizon_rx {
-            match rx.try_recv() {
-                Ok(results) => {
-                    [self.horizon, self.aurora] = results
-                        .map(|result| result.ok().map(|(w, h, bytes)| ctx.add_image(w, h, bytes)));
-                    self.horizon_rx = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if self.waker.is_none() {
-                        ctx.request_repaint_after(Duration::from_millis(32));
-                    }
-                }
-                _ => {
-                    self.horizon_rx = None;
-                    eprintln!("mecta: could not load landscape");
-                }
-            }
-        }
+        self.pump_art(ctx);
         if self.state.prefs.system_theme
             && let Some(dark) = self.system_dark
         {
             self.state.prefs.dark = dark;
         }
         apply(ctx, &self.state.prefs);
+        diagnostics::begin(ctx, self, _info);
         self.step_navigation(ctx);
-        background::draw(ctx, &self.state.prefs, self.photo.as_ref());
+        if self.state.onboarded {
+            background::draw(ctx, &self.state.prefs, self.photo.as_ref());
+        }
 
         if let Some(t) = self.launch_at
-            && (ctx.time - t) * self.state.prefs.effects.speed as f64 > 0.62
+            && (ctx.theme.reduce_motion
+                || (ctx.motion.time - t) * self.state.prefs.effects.speed as f64 > 0.62
+                || ctx.input.take_key(Key::Escape))
         {
             self.launch_at = None;
         }
         if self.first_frame {
             self.first_frame = false;
             if self.state.prefs.effects.launch && !ctx.theme.reduce_motion {
-                self.launch_at = Some(ctx.time);
+                self.launch_at = Some(ctx.motion.time);
             }
-            if !ctx.theme.reduce_motion && self.state.prefs.effects.morph {
-                ctx.set(Id::new("page-appear"), Spring::new(0.0));
+            if self.launch_at.is_some() && self.state.prefs.effects.morph {
+                motion::reset(ctx);
             }
-            motion::reset(ctx);
             ctx.request_repaint();
             let empty: Vec<u64> = self
                 .state
@@ -1487,6 +1543,16 @@ impl App for Mecta {
             return;
         }
 
+        if self.secrets.is_open() {
+            self.tick_runtime(ctx);
+            self.dispatch_fetches(ctx);
+            self.sync_tray();
+            if self.secrets.show(ctx, &mut self.state.secrets) {
+                self.save();
+            }
+            diagnostics::end(ctx, self);
+            return;
+        }
         let screen = ctx.screen;
         let modal_open = self.sheet_open
             || self.delete_open
@@ -1496,7 +1562,7 @@ impl App for Mecta {
             || self.server_sheet_open
             || self.profile_sheet_open;
 
-        // Keyboard shortcuts: Ctrl/Cmd+1 and +2 switch tabs, Ctrl/Cmd+N adds a
+        // Keyboard shortcuts: Ctrl/Cmd+1, +2 and +3 switch tabs, Ctrl/Cmd+N adds a
         // subscription on Home.
         if !modal_open && (ctx.input.modifiers.command || ctx.input.modifiers.ctrl) {
             if ctx.input.take_key(Key::Char('f')) {
@@ -1513,8 +1579,11 @@ impl App for Mecta {
                 self.tab = 1;
                 switched = true;
             }
+            if ctx.input.take_key(Key::Char('3')) && self.tab != 2 {
+                self.tab = 2;
+                switched = true;
+            }
             if switched {
-                ctx.set(Id::new("page-appear"), Spring::new(0.0));
                 motion::reset(ctx);
                 ctx.request_relayout();
             }
@@ -1543,41 +1612,23 @@ impl App for Mecta {
                 self.settings_section = 0;
             }
             self.save();
-            ctx.set(Id::new("page-appear"), Spring::new(0.0));
             motion::reset(ctx);
             ctx.request_relayout();
         }
 
         // Detect a tab change so the spring slides in from the right side.
         if self.tab != self.last_tab {
-            self.tab_dir = if self.tab > self.last_tab { 1.0 } else { -1.0 };
             self.last_tab = self.tab;
             self.last_scroll = 0.0;
             self.scroll_spring.set(0.0);
             self.scroll_pulse = 0.0;
-            ctx.set(Id::new("page-appear"), Spring::new(0.0));
             motion::reset(ctx);
         }
 
-        // The page springs in from the side of the chosen tab. The slide uses
-        // the raw spring value, so the overshoot stays visible as a small
-        // bounce while the content fades in smoothly.
-        let animate_page = !ctx.theme.reduce_motion && self.state.prefs.effects.morph;
-        let appear = if animate_page {
-            ctx.animate(
-                Id::new("page-appear"),
-                1.0,
-                self.state.prefs.effects.spring(),
-            )
-        } else {
-            1.0
-        };
-        let k = appear.clamp(0.0, 1.0);
-        let eased = k * k * (3.0 - 2.0 * k);
-        let slide = if animate_page { appear } else { 1.0 };
-        let dx = (1.0 - slide) * 56.0 * self.tab_dir;
-        let dy = (1.0 - slide) * 12.0;
-        let mut area = self.page_rect(screen).translate(vec2(dx, dy));
+        // A stable spring tracks the selected index. Retargeting keeps velocity
+        // even when a shortcut reverses direction during a transition.
+        let offset = motion::page_offset(ctx, self.tab, &self.state.prefs);
+        let mut area = self.page_rect(screen).translate(offset);
         // A subtle elastic follow-through while scrolling, without changing
         // the layout width/height so the scroll area stays stable.
         let pulse = self.scroll_pulse.clamp(-18.0, 18.0);
@@ -1585,13 +1636,10 @@ impl App for Mecta {
             area = area.translate(vec2(0.0, pulse * 0.22));
         }
         let tab = self.tab;
-        region(ctx, "page", area, |ui| {
-            ui.opacity *= eased;
-            if tab == 0 {
-                home::page(ui, self);
-            } else {
-                settings::page(ui, self);
-            }
+        region(ctx, "page", area, |ui| match tab {
+            1 => settings::page(ui, self),
+            2 => support::page(ui, self),
+            _ => home::page(ui, self),
         });
 
         // Escape leaves the block resize mode, unless a popup or sheet took it.
@@ -1759,6 +1807,7 @@ impl App for Mecta {
                 }
                 self.photo_loaded_path = None;
                 self.appearance_draft.clear();
+                self.secrets = Default::default();
                 self.quick_link.clear();
                 self.quick_error = false;
                 self.settings_section = 0;
@@ -1772,9 +1821,8 @@ impl App for Mecta {
                 self.state.active_profile = 0;
                 self.onboarding_step = 0;
                 self.onboarding_transition = None;
-                self.onboarding_exit_at = None;
-                self.onboarding_load_at = None;
-                self.onboarding_hello_at = ctx.time;
+                self.onboarding_original = None;
+                self.onboarding_hello_at = ctx.motion.time;
                 self.onboarding_veil_at = None;
                 self.onboarding_name.clear();
                 self.port_error = None;
@@ -1812,18 +1860,25 @@ impl App for Mecta {
         }
         if self.nav_dock.value > 0.002 {
             shell::top_bar(ctx, self);
-            let items = [
-                (Icon::Home, tr("Главная", "Home")),
-                (Icon::Gear, tr("Настройки", "Settings")),
-            ];
+            let items = shell::tabs();
             let visible_y = screen.max.y - 56.0;
             let hidden_y = screen.max.y + 76.0;
             let center = vec2(
                 screen.center().x,
                 hidden_y + (visible_y - hidden_y) * self.nav_dock.value,
             );
-            if TabBar::new(&mut self.tab, &items).show_at(ctx, Id::new("dock-tabs"), center) {
-                ctx.set(Id::new("page-appear"), Spring::new(0.0));
+            if self.nav_dock.value >= 0.998 {
+                feedback::arrival(
+                    ctx,
+                    self,
+                    Rect::from_center_size(center, Vec2::splat(38.)),
+                    true,
+                );
+            }
+            if TabBar::new(&mut self.tab, &items)
+                .style(shell::tab_style(self.state.prefs.effects.tab_style))
+                .show_at(ctx, Id::new("dock-tabs"), center)
+            {
                 motion::reset(ctx);
                 ctx.request_relayout();
             }
@@ -1836,7 +1891,7 @@ impl App for Mecta {
             let p = if ctx.theme.reduce_motion {
                 1.0
             } else {
-                ((ctx.time - start) / onboarding::APP_VEIL_TIME).clamp(0.0, 1.0) as f32
+                ((ctx.motion.time - start) / onboarding::APP_VEIL_TIME).clamp(0.0, 1.0) as f32
             };
             if p >= 1.0 {
                 self.onboarding_veil_at = None;
@@ -1867,6 +1922,16 @@ impl App for Mecta {
         self.dispatch_fetches(ctx);
         self.sync_tray();
         feedback::show(ctx, self);
+        diagnostics::end(ctx, self);
+        if self.secrets.finish(
+            ctx,
+            &mut self.state.secrets,
+            self.tab,
+            self.settings_section,
+            modal_open,
+        ) {
+            self.save();
+        }
     }
 
     fn file_dropped(&mut self, ctx: &mut Context, path: &Path) {
@@ -1888,6 +1953,11 @@ impl App for Mecta {
 
     fn wake(&mut self, ctx: &mut Context) {
         self.poll_tray(ctx);
+        if !ctx.visible && self.startup.is_none() {
+            self.poll_fetches(ctx);
+            self.dispatch_fetches(ctx);
+            self.timings.poll(ctx, self.state.connection.engine);
+        }
         self.tick_runtime(ctx);
         self.sync_tray();
     }
@@ -1952,6 +2022,8 @@ fn ensure_linux_window_libs() {
         &[
             "libX11.so.6",
             "libX11-xcb.so.1",
+            "libXcursor.so.1",
+            "libXi.so.6",
             "libxkbcommon.so.0",
             "libxkbcommon-x11.so.0",
             "libvulkan.so.1",
@@ -2016,10 +2088,28 @@ fn ensure_linux_window_libs() {
         add_dir(&mut dirs, PathBuf::from(home).join(".nix-profile/lib"));
     }
 
-    let mut remaining: Vec<&str> = wanted.to_vec();
-    for dir in &dirs {
-        remaining.retain(|name| !dir.join(name).exists());
+    // Steam and other multilib users have both ELF classes in /nix/store.
+    // A filename match alone can stop the search at a 32-bit copy.
+    fn native_library(path: &Path) -> bool {
+        use std::io::Read;
+        let mut header = [0u8; 5];
+        let class = if cfg!(target_pointer_width = "64") {
+            2
+        } else {
+            1
+        };
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .is_ok()
+            && &header[..4] == b"\x7fELF"
+            && header[4] == class
     }
+    let mut remaining: Vec<_> = wanted
+        .iter()
+        .copied()
+        .filter(|lib| !dirs.iter().any(|dir| native_library(&dir.join(lib))))
+        .map(|lib| (lib, store_token(lib)))
+        .collect();
     let store = Path::new("/nix/store");
     if !remaining.is_empty()
         && store.is_dir()
@@ -2027,17 +2117,17 @@ fn ensure_linux_window_libs() {
     {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            let relevant = remaining.iter().any(|lib| name.contains(&store_token(lib)));
-            if !relevant {
+            if !remaining.iter().any(|(_, token)| name.contains(token)) {
                 continue;
             }
             for sub in ["lib", "lib64"] {
                 let lib_dir = entry.path().join(sub);
-                if remaining.iter().any(|lib| lib_dir.join(lib).exists()) {
+                let before = remaining.len();
+                remaining.retain(|(lib, _)| !native_library(&lib_dir.join(lib)));
+                if remaining.len() < before {
                     add_dir(&mut dirs, lib_dir);
                 }
             }
-            remaining.retain(|lib| !dirs.iter().any(|dir| dir.join(lib).exists()));
             if remaining.is_empty() {
                 break;
             }

@@ -447,11 +447,7 @@ impl Widget for TextEdit<'_> {
         p.text(origin, &l, text_color);
         if caret_on {
             let c = origin + vec2(cx, cy);
-            p.fill(
-                Rect { min: c + vec2(-1.0, 1.0), max: c + vec2(1.0, ch - 1.0) },
-                1.0,
-                fill_accent,
-            );
+            p.fill(Rect { min: c + vec2(-1.0, 1.0), max: c + vec2(1.0, ch - 1.0) }, 1.0, fill_accent);
         }
         ui.clip = old_clip;
         if let Some(i) = self.icon {

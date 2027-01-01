@@ -1,4 +1,4 @@
-//! Window background: gradient, solid color or a user-picked photo.
+//! Window background: gradient, solid color, a user-picked photo or a live field.
 
 use std::path::{Path, PathBuf};
 
@@ -234,43 +234,180 @@ pub fn prepare_photo(path: &Path) -> Result<PreparedPhoto, String> {
     })
 }
 
-/// Paints the whole background for this frame.
-pub fn draw(ctx: &mut Context, prefs: &UiPrefs, photo: Option<&LoadedPhoto>) {
-    let full = ctx.screen.expand(64.0);
-    let dark = ctx
-        .animate_bool(Id::new("wallpaper-dark"), prefs.dark, Tuning::SNAP)
-        .clamp(0.0, 1.0);
-    let accent = ctx.theme.accent;
-    let mut p = ctx.background();
-    match prefs.background {
-        BackgroundMode::Gradient => {
-            draw_gradient(&mut p, full, prefs.gradient_from, prefs.gradient_to)
+/// Capture only the inputs needed to draw a still image during a scene change.
+/// The departing field keeps its old time and texture. Neither changing themes
+/// nor going back to a photo requires capturing pixels from the window.
+#[derive(Clone, Copy)]
+enum Canvas {
+    Live(ProceduralImage, Color),
+    Static {
+        mode: BackgroundMode,
+        solid: u32,
+        auto: bool,
+        gradient: [Color; 2],
+        ribbon: Option<[Color; 2]>,
+    },
+}
+
+impl Canvas {
+    fn new(ctx: &mut Context, prefs: &UiPrefs) -> Self {
+        if prefs.background == BackgroundMode::Live {
+            let field = crate::wallpaper::background(ctx, prefs);
+            let extra = if prefs.increase_contrast || prefs.reduce_transparency {
+                0.17
+            } else {
+                0.
+            };
+            let veil = if prefs.dark {
+                Color::black(0.35 + extra)
+            } else {
+                Color::white(0.11 + extra)
+            };
+            return Self::Live(field, veil);
         }
-        BackgroundMode::Solid if prefs.solid_auto && prefs.effects.atmosphere => {
-            let base = Color::hex(0xf4f7fc).lerp(Color::hex(0x0b1020), dark);
-            let tint = base.lerp(accent, 0.14);
-            p.gradient(full, 0.0, tint, base, vec2(0.48, 1.0));
-            p.gradient(
-                full,
-                0.0,
-                Color::hex(0x9477ec).alpha(0.14),
-                Color::white(0.0),
-                vec2(-1.0, 0.63),
-            );
+        let fx = &prefs.effects;
+        let automatic = prefs.background == BackgroundMode::Solid && prefs.solid_auto;
+        let art = fx.atmosphere && (automatic || prefs.background == BackgroundMode::Gradient);
+        let rich = art && fx.quality != 3 && !prefs.reduce_transparency;
+        let colors = if !automatic {
+            [prefs.gradient_from, prefs.gradient_to]
+        } else if prefs.dark {
+            [0x070D1D, 0x171C33]
+        } else {
+            [0xF5FAFF, 0xD8E6FA]
+        };
+        let [a, b] = colors.map(Color::hex);
+        let a = crate::motion::color(ctx, Id::new("wallpaper-from"), a, fx.speed);
+        let b = crate::motion::color(ctx, Id::new("wallpaper-to"), b, fx.speed);
+        let ribbon = rich.then(|| {
+            let strength = if prefs.dark { 0.46 } else { 0.19 };
+            let strength = strength * fx.glow * if automatic { 1.0 } else { 0.72 };
+            crate::scene::palette(ctx, prefs).map(|c| c.alpha(strength))
+        });
+        Self::Static {
+            mode: prefs.background,
+            solid: prefs.solid(),
+            auto: automatic && art,
+            gradient: [a, b],
+            ribbon,
         }
-        BackgroundMode::Solid => draw_solid(&mut p, full, prefs.solid()),
-        BackgroundMode::Photo => match photo {
-            Some(photo) => draw_photo(&mut p, full, photo, prefs.solid()),
-            // No photo yet (or it failed to load): keep the window pretty with
-            // the gradient instead of a blank canvas.
-            None => draw_solid(&mut p, full, prefs.solid()),
-        },
+    }
+
+    fn key(self) -> usize {
+        match self {
+            Self::Static { mode, .. } => mode.index(),
+            Self::Live(field, _) => 10 + field.slot as usize,
+        }
+    }
+
+    fn paint(self, p: &mut Painter, screen: Rect, photo: Option<&LoadedPhoto>, opacity: f32) {
+        // Applying opacity to the static layers independently would change the
+        // brightness of the composition mid-fade. Static layers are always
+        // painted first; the one procedural layer controls the actual fade.
+        let full = screen.expand(64.);
+        match self {
+            Self::Live(field, veil) => {
+                let area = screen.expand(1.);
+                p.procedural(area, 0., field, opacity);
+                p.fill(area, 0., veil.fade(opacity));
+            }
+            Self::Static {
+                mode,
+                solid,
+                auto,
+                gradient: [a, b],
+                ribbon,
+            } => {
+                match (mode, photo) {
+                    (BackgroundMode::Gradient, _) => draw_gradient(p, full, a, b),
+                    (BackgroundMode::Solid, _) if auto => {
+                        p.gradient(full, 0., a, b, vec2(0.48, 0.81))
+                    }
+                    (BackgroundMode::Photo, Some(img)) => draw_photo(p, full, img, solid),
+                    _ => draw_solid(p, full, solid),
+                }
+                if let Some(colors) = ribbon {
+                    p.ribbon(full, 0., colors, 0.75, 0.53, Vec2::ZERO);
+                }
+            }
+        }
     }
 }
 
-fn draw_gradient(p: &mut Painter, full: Rect, from: u32, to: u32) {
-    let from = Color::hex(from & 0x00FF_FFFF);
-    let to = Color::hex(to & 0x00FF_FFFF);
+#[derive(Clone, Copy)]
+struct Transition {
+    current: Canvas,
+    departing: Option<Canvas>,
+    mix: f32,
+}
+
+impl Transition {
+    fn advance(&mut self, next: Canvas, dt: f32, animate: bool) {
+        if self.current.key() != next.key() {
+            // A quick reversal should not jump to the end of the fade. A
+            // third choice replaces the fainter layer to cap VRAM at two.
+            if self.departing.is_some_and(|old| old.key() == next.key()) {
+                self.mix = 1. - self.mix;
+                self.departing = Some(self.current);
+            } else {
+                if self.mix >= 0.5 || self.departing.is_none() {
+                    self.departing = Some(self.current);
+                }
+                self.mix = 0.;
+            }
+        }
+        self.current = next;
+        self.mix = (self.mix + dt / 0.39).min(1.);
+        if !animate
+            || self.mix >= 1.
+            || matches!(
+                (self.current, self.departing),
+                (Canvas::Static { .. }, Some(Canvas::Static { .. }))
+            )
+        {
+            self.departing = None;
+            self.mix = 1.;
+        }
+    }
+}
+
+/// Paints the whole background for this frame.
+pub fn draw(ctx: &mut Context, prefs: &UiPrefs, photo: Option<&LoadedPhoto>) {
+    let next = Canvas::new(ctx, prefs);
+    let id = Id::new("window-background");
+    let mut scene = ctx.try_get(id).unwrap_or(Transition {
+        current: next,
+        departing: None,
+        mix: 1.,
+    });
+    scene.advance(
+        next,
+        ctx.dt * prefs.effects.speed,
+        !prefs.reduce_motion && prefs.effects.quality != 3 && prefs.effects.morph,
+    );
+    ctx.set(id, scene);
+    let screen = ctx.screen;
+    if let Some(previous) = scene.departing {
+        if ctx.motion.rate() > 0. {
+            ctx.request_repaint();
+        }
+        let k = scene.mix * scene.mix * (3. - 2. * scene.mix);
+        let mut p = ctx.background();
+        if matches!(next, Canvas::Static { .. }) {
+            next.paint(&mut p, screen, photo, 1.);
+            previous.paint(&mut p, screen, photo, 1. - k);
+        } else {
+            previous.paint(&mut p, screen, photo, 1.);
+            next.paint(&mut p, screen, photo, k);
+        }
+    } else {
+        scene
+            .current
+            .paint(&mut ctx.background(), screen, photo, 1.);
+    }
+}
+
+fn draw_gradient(p: &mut Painter, full: Rect, from: Color, to: Color) {
     p.gradient(full, 0.0, from, to, vec2(0.85, 1.0));
     // Soft light spilling from the top-left corner, tinted by the first color.
     let bloom = from.lerp(Color::WHITE, 0.38);
@@ -370,6 +507,13 @@ fn gradient_luminance(from: u32, to: u32) -> f32 {
 /// Effective brightness of whatever is currently painted behind the UI.
 pub fn background_luminance(prefs: &UiPrefs, photo: Option<&LoadedPhoto>) -> f32 {
     match prefs.background {
+        BackgroundMode::Live => {
+            if prefs.dark {
+                0.21
+            } else {
+                0.84
+            }
+        }
         BackgroundMode::Gradient => gradient_luminance(prefs.gradient_from, prefs.gradient_to),
         BackgroundMode::Solid => Color::hex(prefs.solid()).luma() * 0.97,
         BackgroundMode::Photo => match photo {

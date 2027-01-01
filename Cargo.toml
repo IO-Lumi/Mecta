@@ -1,12 +1,13 @@
 [package]
 name = "mecta"
-version = "1.0.0"
+version = "1.2.0"
 edition = "2024"
 description = "Mecta — Apple-style Liquid Glass UI for subscriptions and connection"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 rust-glass = "0.4.0"
+libloading = "0.8.9"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
@@ -33,7 +34,7 @@ arboard = { version = "3.7", features = ["wayland-data-control"] }
 rust-glass = { path = "vendor/rust-glass" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_SystemInformation"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }

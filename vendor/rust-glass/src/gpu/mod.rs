@@ -12,6 +12,8 @@
 //! a small meter moves redraws the meter. Set `RUST_GLASS_FULL_REDRAW=1` to
 //! draw every frame in full.
 
+mod fields;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -636,6 +638,22 @@ impl Grid {
 /// What the renderer did in the last frame.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameStats {
+    /// Encoded draw calls, including blurs, procedural fields and presentation.
+    pub draw_calls: u32,
+    /// All render passes (the separate passes field counts only scene layers).
+    pub render_passes: u32,
+    /// Number of procedural textures recalculated, excluding cache hits.
+    pub field_updates: u32,
+    /// Bounds of actual scene damage in physical pixels, x, y, width, height.
+    pub dirty: Option<[u32; 4]>,
+    /// Tracked textures when inspection is on.
+    pub textures: u32,
+    /// Logical texture bytes, before driver padding and allocation overhead.
+    pub texture_bytes: u64,
+    /// Tracked buffers when inspection is on.
+    pub buffers: u32,
+    /// Logical buffer sizes in bytes.
+    pub buffer_bytes: u64,
     /// Render passes. Glass needs a pass to read what is below it.
     pub passes: u32,
     /// Pixels copied for glass to read, in total.
@@ -774,6 +792,7 @@ pub struct Renderer {
     sprites: wgpu::Texture,
     atlas_layout: wgpu::BindGroupLayout,
     atlas_group: wgpu::BindGroup,
+    fields: fields::Fields,
     images: HashMap<u32, (wgpu::Texture, wgpu::BindGroup)>,
     next_image: u32,
     targets: Option<Targets>,
@@ -814,7 +833,10 @@ impl Renderer {
                 source: wgpu::ShaderSource::Wgsl(src.into()),
             })
         };
-        let shape_mod = module("shape", format!("{common}\n{}", include_str!("shape.wgsl")));
+        let shape_mod = module(
+            "shape",
+            format!("{common}\n{}\n{}", include_str!("ribbon.wgsl"), include_str!("shape.wgsl")),
+        );
         let glass_mod = module("glass", format!("{common}\n{}", include_str!("glass.wgsl")));
         let blur_mod = module("blur", include_str!("blur.wgsl").into());
         let stats_mod = module("stats", include_str!("stats.wgsl").into());
@@ -948,7 +970,7 @@ impl Renderer {
             Some(premultiplied),
             &[],
         );
-        let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout)]);
+        let glass_pl = pipe_layout(&[Some(&glass_layout), Some(&backdrop_layout), Some(&atlas_layout)]);
         let glass_pipe = pipe(
             "glass",
             &glass_pl,
@@ -1080,6 +1102,7 @@ impl Renderer {
             sprites,
             atlas_layout,
             atlas_group,
+            fields: fields::Fields::default(),
             images: HashMap::new(),
             next_image: 0,
             targets: None,
@@ -1573,6 +1596,61 @@ impl Renderer {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
 
+    fn inspect(&self, fs: &mut FrameStats) {
+        // Logical sizes only. Device/driver allocations may be padded or
+        // shared. These values are deliberately not labelled as total VRAM.
+        let (fields, field_bytes) = self.fields.allocated();
+        fs.textures = fields;
+        fs.texture_bytes = field_bytes;
+        let mut add = |t: &wgpu::Texture, stride: u64| {
+            fs.textures += 1;
+            for m in 0..t.mip_level_count() {
+                fs.texture_bytes += (t.width() >> m).max(1) as u64 * (t.height() >> m).max(1) as u64 * stride;
+            }
+        };
+        add(&self.atlas, 1);
+        add(&self.sprites, 4);
+        for (t, _) in self.images.values() {
+            add(t, 4);
+        }
+        if let Some(targets) = &self.targets {
+            add(&targets.scene, 4);
+            for level in targets.levels.iter().flatten() {
+                add(&level.backdrop, 4);
+            }
+            fs.textures += 1;
+            fs.texture_bytes += (targets.tex.0 / 2) as u64 * (targets.tex.1 / 2) as u64 * 8;
+        }
+        let buffers = [
+            &self.globals,
+            &self.shapes.buffer,
+            &self.glasses.buffer,
+            &self.masks.buffer,
+            &self.gshapes.buffer,
+            &self.probes,
+            &self.stats,
+            &self.infos,
+        ];
+        fs.buffers = buffers.len() as u32 + fields;
+        fs.buffer_bytes = buffers.iter().map(|b| b.size()).sum::<u64>() + 64 * fields as u64;
+        for r in &self.readbacks {
+            fs.buffers += 1;
+            fs.buffer_bytes += r.buffer.size();
+        }
+        if let Some(t) = &self.timing {
+            fs.buffers += 2;
+            fs.buffer_bytes += t.resolve.size() + t.read.size();
+        }
+    }
+
+    pub fn take_shader_error(&mut self) -> Option<String> {
+        self.fields.error.take()
+    }
+
+    pub fn set_waker(&mut self, waker: Option<crate::Waker>) {
+        self.fields.waker = waker;
+    }
+
     pub fn render(&mut self, data: &DrawData, target: &wgpu::TextureView, w: u32, h: u32) {
         self.set_quality(data.quality);
         self.ensure_targets(w, h);
@@ -1583,6 +1661,25 @@ impl Renderer {
         let mut plan = std::mem::take(&mut self.plan);
         Self::plan_into(data, screen, &mut grid, &mut plan);
         self.grid = grid;
+        if self.fields.prepare(&dev, &self.image_layout, &data.fields) {
+            self.damage.valid = false;
+        }
+        // While a field compiles, or if it fails validation, retain the
+        // background colours. Never sample an old image from a recycled slot.
+        if !data.fields.is_empty() {
+            for s in plan.shapes.iter_mut().filter(|s| s.kind == 3 && s.pad > 0.) {
+                let slot = (s.pad - 1.) as u16;
+                if let Some(f) = data.fields.iter().find(|f| f.slot == slot)
+                    && self.fields.image(f.id().0).is_none()
+                {
+                    let opacity = s.color[3];
+                    s.kind = 0;
+                    s.uv = [0.15, 0.85, 0., 0.];
+                    s.color = f.colors[0].alpha(opacity).to_array();
+                    s.color2 = f.colors[1].alpha(opacity).to_array();
+                }
+            }
+        }
         // Backdrops for the passes with glass. A new one makes the frame full.
         for (pi, pass) in plan.passes.iter().enumerate() {
             if !pass.glass.is_empty() {
@@ -1757,7 +1854,11 @@ impl Renderer {
 
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let time_this = self.timing.as_ref().filter(|t| t.state.load(Ordering::Acquire) == 0);
+        let fields = self.fields.encode(&q, &mut enc, &data.fields, time_this);
         let mut fs = FrameStats {
+            field_updates: fields,
+            draw_calls: fields,
+            render_passes: fields,
             passes: passes.len() as u32,
             shapes: if nothing { 0 } else { plan.shapes.len() as u32 },
             glasses: data.glasses.len() as u32,
@@ -1766,6 +1867,7 @@ impl Renderer {
             captured_px: 0,
             redrawn_px: if nothing { 0 } else { area.area() as u64 },
             quality: Quality::from_step(self.quality_step()),
+            ..Default::default()
         };
         // Everything is drawn inside the changed area only.
         let scissor = {
@@ -1775,6 +1877,13 @@ impl Renderer {
             let y1 = (area.y1.max(0.0).ceil() as u32).min(t.tex.1);
             (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
         };
+
+        if !nothing {
+            fs.dirty = Some([scissor.0, scissor.1, scissor.2, scissor.3]);
+        }
+        if data.inspect {
+            self.inspect(&mut fs);
+        }
 
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
@@ -1810,6 +1919,7 @@ impl Renderer {
                 }
                 if !copied.is_empty() {
                     for lod in 1..=lods[pi] {
+                        fs.render_passes += 1;
                         let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("blur"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1841,6 +1951,7 @@ impl Renderer {
                                 ((x1 - x0) >> lod).max(1),
                                 ((y1 - y0) >> lod).max(1),
                             );
+                            fs.draw_calls += 1;
                             rp.draw(0..3, 0..1);
                         }
                     }
@@ -1863,6 +1974,7 @@ impl Renderer {
                 let x1 = ((area.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
                 let y1 = ((area.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
                 if x1 > x0 && y1 > y0 {
+                    fs.render_passes += 1;
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("half"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1876,11 +1988,13 @@ impl Renderer {
                     rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                     rp.set_pipeline(&self.half_pipe);
                     rp.set_bind_group(0, &self.glass_group, &[]);
+                    rp.set_bind_group(2, &self.atlas_group, &[]);
                     if let Some(lv) = level {
                         rp.set_bind_group(1, &lv.glass_group, &[]);
                     }
                     for u in &p.glass {
                         if half_shapes[u.index as usize] != u32::MAX {
+                            fs.draw_calls += 1;
                             rp.draw(0..4, u.index..u.index + 1);
                         }
                     }
@@ -1892,6 +2006,7 @@ impl Renderer {
             } else {
                 wgpu::LoadOp::Load
             };
+            fs.render_passes += 1;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1901,7 +2016,7 @@ impl Renderer {
                     ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
                 timestamp_writes: match (time_this, pi) {
-                    (Some(tm), 0) => Some(wgpu::RenderPassTimestampWrites {
+                    (Some(tm), 0) if fields == 0 => Some(wgpu::RenderPassTimestampWrites {
                         query_set: &tm.set,
                         beginning_of_pass_write_index: Some(0),
                         end_of_pass_write_index: None,
@@ -1920,6 +2035,7 @@ impl Renderer {
                 rp.set_bind_group(0, &self.shape_group, &[]);
                 rp.set_bind_group(1, &self.atlas_group, &[]);
                 rp.set_bind_group(2, g, &[]);
+                fs.draw_calls += 1;
                 rp.draw(0..4, c..c + 1);
             }
             for item in &p.items {
@@ -1931,9 +2047,15 @@ impl Renderer {
                             rp.set_bind_group(0, &self.shape_group, &[]);
                             rp.set_bind_group(1, &self.atlas_group, &[]);
                         }
-                        let img = self.images.get(&image.0).or_else(|| self.images.get(&0));
-                        if let Some((_, g)) = img {
+                        let img = self
+                            .images
+                            .get(&image.0)
+                            .map(|p| &p.1)
+                            .or_else(|| self.fields.image(image.0))
+                            .or_else(|| self.images.get(&0).map(|p| &p.1));
+                        if let Some(g) = img {
                             rp.set_bind_group(2, g, &[]);
+                            fs.draw_calls += 1;
                             rp.draw(0..4, start..end);
                         }
                     }
@@ -1952,6 +2074,7 @@ impl Renderer {
                                 rp.set_bind_group(1, &self.atlas_group, &[]);
                             }
                             rp.set_bind_group(2, &t.half_group, &[]);
+                            fs.draw_calls += 1;
                             rp.draw(0..4, half..half + 1);
                             mode = 1;
                         }
@@ -1959,8 +2082,10 @@ impl Renderer {
                             mode = 2;
                             rp.set_pipeline(&self.glass_pipe);
                             rp.set_bind_group(0, &self.glass_group, &[]);
+                            rp.set_bind_group(2, &self.atlas_group, &[]);
                             rp.set_bind_group(1, &lv.glass_group, &[]);
                         }
+                        fs.draw_calls += 1;
                         rp.draw(0..10, index..index + 1);
                     }
                 }
@@ -1968,6 +2093,7 @@ impl Renderer {
         }
 
         {
+            fs.render_passes += 1;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("present"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1982,13 +2108,14 @@ impl Renderer {
                 timestamp_writes: time_this.map(|tm| wgpu::RenderPassTimestampWrites {
                     query_set: &tm.set,
                     // Without scene passes the frame starts here.
-                    beginning_of_pass_write_index: passes.is_empty().then_some(0),
+                    beginning_of_pass_write_index: (fields == 0 && passes.is_empty()).then_some(0),
                     end_of_pass_write_index: Some(1),
                 }),
                 ..Default::default()
             });
             rp.set_pipeline(&self.present_pipe);
             rp.set_bind_group(0, &t.present_group, &[]);
+            fs.draw_calls += 1;
             rp.draw(0..3, 0..1);
         }
 

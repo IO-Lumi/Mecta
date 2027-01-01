@@ -84,7 +84,17 @@ pub fn show(ctx: &mut Context, app: &Mecta) {
     );
     let w = text.size.x + 88.0;
     let dock = app.nav_dock.value.clamp(0.0, 1.0);
-    let y = screen.max.y - (46.0 + 86.0 * dock) + (1.0 - k) * 36.0;
+    // A bottom sheet owns the action row. Keep its confirmation and
+    // cancellation targets clear even while a long error is showing.
+    let y = if app.sheet_open
+        || app.profile_sheet_open
+        || app.server_sheet_open
+        || app.customize_open
+    {
+        screen.min.y + 42. - (1. - k) * 36.
+    } else {
+        screen.max.y - (46.0 + 86.0 * dock) + (1.0 - k) * 36.0
+    };
     let r = Rect::from_center_size(vec2(screen.center().x, y), vec2(w, 49.0));
     let mut glass = Glass::new(r, Corner::Capsule, ui.ctx.theme.thick).presence(k);
     let surface = ui
@@ -184,4 +194,77 @@ pub fn visible(ctx: &mut Context) -> bool {
     let shown = notice.is_some();
     ctx.set(Id::new("notice"), notice);
     shown
+}
+
+/// Transfer the actual app artwork to its destination without registering a
+/// hit region. All variants end on precisely the same pixel as the steady UI.
+pub fn arrival(ctx: &mut Context, app: &Mecta, target: Rect, dock: bool) -> bool {
+    use rust_glass::animation::keyframes;
+    let (Some(start), Some(image)) = (app.launch_at, app.brand.logo) else {
+        return false;
+    };
+    if ctx.theme.reduce_motion {
+        return false;
+    }
+    let fx = &app.state.prefs.effects;
+    let style = fx.launch_style;
+    let t = ((ctx.motion.time - start) as f32 * fx.speed / [0.61, 0.54, 0.27][style]).clamp(0., 1.);
+    if t >= 1. {
+        return false;
+    }
+    let travel = keyframes(&[(0., 0.), (0.94, 1.)], t);
+    let at = target.center();
+    let size = target.width();
+    let (center, scale) = match style {
+        0 => {
+            let from = ctx.screen.center().lerp(at, 0.26);
+            let bend = (from.y - at.y) * 0.45;
+            (
+                from.lerp(at, travel) + vec2(0., -bend * 4. * travel * (1. - travel)),
+                keyframes(&[(0., 2.55), (0.85, 0.94), (1., 1.)], t),
+            )
+        }
+        1 => (
+            at + vec2(0., size * 0.52 * (1. - travel)),
+            keyframes(&[(0., 0.46), (0.54, 1.22), (1., 1.)], t),
+        ),
+        _ => (at, 1.),
+    };
+    let alpha = keyframes(&[(0., 0.), (0.32, 1.)], t)
+        * if dock {
+            1. - keyframes(&[(0.62, 0.), (1., 1.)], t)
+        } else {
+            1.
+        };
+    let mark = Rect::from_center_size(center, Vec2::splat(size * scale));
+    if style == 1 {
+        drops(ctx, center, size * 1.35, t, false);
+    }
+    let layer = ctx.layer(Id::new("arrival"), Order::Popup);
+    if style == 0 {
+        let r = mark.expand(8. + (1. - travel) * 9.);
+        let mut lens = Glass::new(r, Corner::Capsule, ctx.theme.clear)
+            .presence((1. - travel) * alpha)
+            .glow(center + vec2((t - 0.5) * size * 2., -size * 0.46), 0.72);
+        ctx.prepare_glass(Id::new("arrival-lens"), &mut lens, false);
+        ctx.painter(layer, ctx.screen).glass(&lens);
+    }
+    let mut p = ctx.painter(layer, ctx.screen);
+    let radius = mark.width() * 0.26;
+    p.shadow(
+        mark.translate(vec2(0., 3.)),
+        radius,
+        10.,
+        Color::black(0.28 * alpha),
+    );
+    p.image(
+        mark,
+        radius,
+        image,
+        rect(0., 0., 1., 1.),
+        Color::white(alpha),
+    );
+    p.stroke(mark, radius, 1., Color::white(0.28 * alpha));
+    ctx.request_repaint();
+    true
 }

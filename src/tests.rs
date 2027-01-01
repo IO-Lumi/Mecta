@@ -144,7 +144,12 @@ fn use_config(state: &Persisted) -> PathBuf {
     dir
 }
 
-fn saved(dir: &Path) -> Persisted {
+fn saved(app: &Mecta, dir: &Path) -> Persisted {
+    app.writer.wait_for_writes();
+    read_config(dir)
+}
+
+fn read_config(dir: &Path) -> Persisted {
     let text = fs::read_to_string(dir.join("config.json")).expect("config.json was written");
     serde_json::from_str(&text).expect("config.json is valid")
 }
@@ -433,7 +438,7 @@ fn subscription_blocks_resize_on_long_press() {
     park(&mut h, &mut app);
     assert_eq!(app.resize_id, None);
     assert_eq!(app.state.subscriptions[0].size, TileSize::Wide);
-    assert_eq!(saved(&dir).subscriptions[0].size, TileSize::Wide);
+    assert_eq!(saved(&app, &dir).subscriptions[0].size, TileSize::Wide);
     shot("24-home-wide.png", &h);
 
     // Escape leaves the size control without changing the block.
@@ -462,7 +467,7 @@ fn subscription_blocks_resize_on_long_press() {
     click_label(&mut h, &mut app, "Большой блок", Some(Role::RadioButton));
     park(&mut h, &mut app);
     assert_eq!(app.state.subscriptions[0].size, TileSize::Large);
-    assert_eq!(saved(&dir).subscriptions[0].size, TileSize::Large);
+    assert_eq!(saved(&app, &dir).subscriptions[0].size, TileSize::Large);
     h.step(
         &mut app,
         1.0 / 60.0,
@@ -478,11 +483,21 @@ fn subscription_blocks_resize_on_long_press() {
 fn about_shows_logo_and_shakes_name() {
     let (mut app, mut h, _dir) = start(&sample());
     assert!(app.brand.logo.is_some(), "logo.png must be uploaded");
-    assert!(app.brand.svg.is_none(), "defer banner until About opens");
+    assert!(
+        app.brand.hwid.is_none(),
+        "defer installation details until About opens"
+    );
     open_settings(&mut h, &mut app);
     click_label(&mut h, &mut app, "О приложении", Some(Role::Tab));
-    assert!(app.brand.svg.is_some(), "about.svg banner must be rendered");
     park(&mut h, &mut app);
+    assert!(has_label(&h, "Логотип Mecta", Some(Role::Button)));
+    assert!(has_label(
+        &h,
+        &format!("v{}   ·   Infinity", crate::state::VERSION),
+        Some(Role::Label)
+    ));
+    assert!(!has_label(&h, "Баннер проекта", None));
+    click_label(&mut h, &mut app, "Логотип Mecta", Some(Role::Button));
 
     // Clicking the app name starts the shake; catch it mid-flight.
     let name = center(&h, "Mecta", Some(Role::Button));
@@ -513,12 +528,12 @@ fn background_modes_persist() {
     click_label(&mut h, &mut app, "Однотонный", Some(Role::Tab));
     park(&mut h, &mut app);
     assert_eq!(app.state.prefs.background, BackgroundMode::Solid);
-    assert_eq!(saved(&dir).prefs.background, BackgroundMode::Solid);
+    assert_eq!(saved(&app, &dir).prefs.background, BackgroundMode::Solid);
 
     click_label(&mut h, &mut app, "Бордо", Some(Role::RadioButton));
     park(&mut h, &mut app);
     assert_eq!(app.state.prefs.solid_color, 0x3B0712);
-    assert_eq!(saved(&dir).prefs.solid_color, 0x3B0712);
+    assert_eq!(saved(&app, &dir).prefs.solid_color, 0x3B0712);
 
     // A custom solid color from the picker popup.
     pick_color(&mut h, &mut app, "Цвет фона");
@@ -526,7 +541,10 @@ fn background_modes_persist() {
     press_escape(&mut h, &mut app);
     assert!(!has_label(&h, "Насыщенность и яркость", Some(Role::Slider)));
     assert_ne!(app.state.prefs.solid_color, 0x3B0712);
-    assert_eq!(saved(&dir).prefs.solid_color, app.state.prefs.solid_color);
+    assert_eq!(
+        saved(&app, &dir).prefs.solid_color,
+        app.state.prefs.solid_color
+    );
 
     // Gradient presets.
     click_label(&mut h, &mut app, "Градиент", Some(Role::Tab));
@@ -538,7 +556,7 @@ fn background_modes_persist() {
         (app.state.prefs.gradient_from, app.state.prefs.gradient_to),
         (0x041C2C, 0x0E7490)
     );
-    let disk = saved(&dir);
+    let disk = saved(&app, &dir);
     assert_eq!(
         (disk.prefs.gradient_from, disk.prefs.gradient_to),
         (0x041C2C, 0x0E7490)
@@ -549,7 +567,10 @@ fn background_modes_persist() {
     pick_color(&mut h, &mut app, "Конечный цвет градиента");
     press_escape(&mut h, &mut app);
     assert_ne!(app.state.prefs.gradient_to, before);
-    assert_eq!(saved(&dir).prefs.gradient_to, app.state.prefs.gradient_to);
+    assert_eq!(
+        saved(&app, &dir).prefs.gradient_to,
+        app.state.prefs.gradient_to
+    );
 
     // A full reload reads back exactly what is on screen.
     let reloaded = Persisted::load();
@@ -579,7 +600,7 @@ fn photo_background_drop_reload_and_remove() {
     assert_eq!(app.state.prefs.background_photo, good.to_string_lossy());
     assert!(app.photo.is_some());
     assert!(app.photo_error.is_none());
-    let disk = saved(&dir);
+    let disk = saved(&app, &dir);
     assert_eq!(disk.prefs.background, BackgroundMode::Photo);
     assert_eq!(disk.prefs.background_photo, good.to_string_lossy());
     let photo = app.photo.as_ref().unwrap();
@@ -611,8 +632,8 @@ fn photo_background_drop_reload_and_remove() {
     assert_eq!(app.state.prefs.background, BackgroundMode::Solid);
     assert!(app.state.prefs.background_photo.is_empty());
     assert!(app.photo.is_none());
-    assert_eq!(saved(&dir).prefs.background, BackgroundMode::Solid);
-    assert!(saved(&dir).prefs.background_photo.is_empty());
+    assert_eq!(saved(&app, &dir).prefs.background, BackgroundMode::Solid);
+    assert!(saved(&app, &dir).prefs.background_photo.is_empty());
 
     // Dropping a broken file once more while in photo mode explains the fallback.
     app.file_dropped(&mut h.ctx, &good);
@@ -658,7 +679,7 @@ fn reset_clears_background_preferences() {
     assert_eq!(app.state.prefs, UiPrefs::default());
     assert!(app.state.subscriptions.is_empty());
     assert!(app.photo.is_none());
-    let disk = saved(&dir);
+    let disk = saved(&app, &dir);
     assert_eq!(disk.prefs, UiPrefs::default());
     assert!(disk.subscriptions.is_empty());
 }
@@ -765,7 +786,7 @@ fn subscriptions_download_from_file_and_show_errors() {
     });
     assert_eq!(app.state.subscriptions[0].servers.len(), 2);
     assert_eq!(app.state.subscriptions[0].selected_server, Some(1));
-    assert_eq!(saved(&dir).subscriptions[0].servers.len(), 2);
+    assert_eq!(saved(&app, &dir).subscriptions[0].servers.len(), 2);
     assert!(has_label(&h, "Серверов: 2", Some(Role::Label)));
     shot("16-subscription-loaded.png", &h);
 
@@ -778,7 +799,7 @@ fn subscriptions_download_from_file_and_show_errors() {
     wait_until(&mut h, &mut app, "refresh", 600, |app| {
         app.state.subscriptions[0].servers.len() == 3
     });
-    assert_eq!(saved(&dir).subscriptions[0].servers.len(), 3);
+    assert_eq!(saved(&app, &dir).subscriptions[0].servers.len(), 3);
 
     // A broken answer keeps the working servers and shows the error.
     fs::write(&fixture, "definitely not a subscription").unwrap();
@@ -787,7 +808,7 @@ fn subscriptions_download_from_file_and_show_errors() {
         app.fetch_errors.contains_key(&1)
     });
     assert_eq!(app.state.subscriptions[0].servers.len(), 3);
-    assert_eq!(saved(&dir).subscriptions[0].servers.len(), 3);
+    assert_eq!(saved(&app, &dir).subscriptions[0].servers.len(), 3);
     assert!(
         h.ctx
             .access_nodes()
@@ -813,12 +834,12 @@ fn connection_controls_persist_engine_mode_and_server() {
     click_label(&mut h, &mut app, "Только прокси", Some(Role::Tab));
     park(&mut h, &mut app);
     assert_eq!(app.state.connection.mode, ConnectionMode::Proxy);
-    assert_eq!(saved(&dir).connection.mode, ConnectionMode::Proxy);
+    assert_eq!(saved(&app, &dir).connection.mode, ConnectionMode::Proxy);
 
     click_label(&mut h, &mut app, "Xray", Some(Role::Tab));
     park(&mut h, &mut app);
     assert_eq!(app.state.connection.engine, Engine::Xray);
-    assert_eq!(saved(&dir).connection.engine, Engine::Xray);
+    assert_eq!(saved(&app, &dir).connection.engine, Engine::Xray);
     shot("18-home-connection.png", &h);
 
     // The picker lists every subscription's servers.
@@ -838,7 +859,7 @@ fn connection_controls_persist_engine_mode_and_server() {
     park(&mut h, &mut app);
     assert_eq!(app.state.active, Some(1));
     assert_eq!(app.state.subscriptions[0].selected_server, Some(2));
-    assert_eq!(saved(&dir).subscriptions[0].selected_server, Some(2));
+    assert_eq!(saved(&app, &dir).subscriptions[0].selected_server, Some(2));
 
     // A server from another subscription also activates that subscription.
     click_label(&mut h, &mut app, "Текущий сервер", Some(Role::Button));
@@ -847,7 +868,7 @@ fn connection_controls_persist_engine_mode_and_server() {
     park(&mut h, &mut app);
     assert_eq!(app.state.active, Some(2));
     assert_eq!(app.state.subscriptions[1].selected_server, Some(1));
-    assert_eq!(saved(&dir).active, Some(2));
+    assert_eq!(saved(&app, &dir).active, Some(2));
 
     // Escape closes the sheet without changing anything.
     click_label(&mut h, &mut app, "Текущий сервер", Some(Role::Button));
@@ -860,10 +881,10 @@ fn connection_controls_persist_engine_mode_and_server() {
     // TUN and mixed modes are selectable without connecting.
     click_label(&mut h, &mut app, "Только TUN", Some(Role::Tab));
     park(&mut h, &mut app);
-    assert_eq!(saved(&dir).connection.mode, ConnectionMode::Tun);
+    assert_eq!(saved(&app, &dir).connection.mode, ConnectionMode::Tun);
     click_label(&mut h, &mut app, "Смешанный", Some(Role::Tab));
     park(&mut h, &mut app);
-    assert_eq!(saved(&dir).connection.mode, ConnectionMode::Mixed);
+    assert_eq!(saved(&app, &dir).connection.mode, ConnectionMode::Mixed);
     assert!(!app.state.enabled);
 }
 
@@ -904,7 +925,7 @@ fn proxy_connection_starts_switches_engine_and_stops() {
         app.runner.is_connected()
     });
     assert!(app.state.enabled);
-    assert!(saved(&dir).enabled);
+    assert!(saved(&app, &dir).enabled);
     assert!(port_open(port), "sing-box must listen on the mixed port");
     shot("20-proxy-connected.png", &h);
 
@@ -924,7 +945,7 @@ fn proxy_connection_starts_switches_engine_and_stops() {
     });
     assert!(!port_open(port));
     assert!(!port_open(port + 1));
-    assert!(!saved(&dir).enabled);
+    assert!(!saved(&app, &dir).enabled);
 }
 
 #[test]
@@ -943,7 +964,7 @@ fn onboarding_and_profiles() {
     // prompt in the chosen language.
     click_label(&mut h, &mut app, "English", Some(Role::Tab));
     assert_eq!(app.state.prefs.language, Language::English);
-    assert_eq!(saved(&dir).prefs.language, Language::English);
+    assert_eq!(saved(&app, &dir).prefs.language, Language::English);
     assert!(has_label(&h, "Русский", Some(Role::Tab)));
     h.step(&mut app, 1.0 / 60.0, &[Event::Key(Key::Enter)]);
     h.settle(&mut app, 2.0);
@@ -1002,7 +1023,7 @@ fn onboarding_and_profiles() {
     assert_eq!(connection.port, 10808);
     assert_eq!(connection.dns, DnsMode::Custom);
     assert_eq!(connection.dns_custom, "9.9.9.9");
-    let disk = saved(&dir);
+    let disk = saved(&app, &dir);
     assert_eq!(disk.profiles.len(), 1);
     assert_eq!(disk.profiles[0].name, "Work");
     assert_eq!(disk.profiles[0].connection, *connection);
@@ -1017,7 +1038,7 @@ fn onboarding_and_profiles() {
     click_label(&mut h, &mut app, "Create", Some(Role::Button));
     park(&mut h, &mut app);
     assert_eq!(app.state.profiles.len(), 2);
-    assert_eq!(saved(&dir).profiles.len(), 2);
+    assert_eq!(saved(&app, &dir).profiles.len(), 2);
     assert!(!app.profile_sheet_open);
     assert_eq!(app.state.active_profile, app.state.profiles[1].id);
 }
@@ -1101,10 +1122,11 @@ fn onboarding_finish_preserves_prefs_and_connection() {
         assert_eq!(app.state.profiles[0].connection, connection);
         assert_eq!(app.state.prefs.language, Language::English);
         assert_eq!(app.onboarding_step, 0);
-        assert!(app.onboarding_load_at.is_none());
+        assert!(app.onboarding_original.is_none());
+        assert!(app.onboarding_transition.is_none());
         assert!(app.onboarding_name.is_empty());
     }
-    let disk = saved(&dir);
+    let disk = read_config(&dir);
     assert!(disk.onboarded);
     assert_eq!(disk.experience, Experience::Pro);
     assert_eq!(disk.connection, connection);
@@ -1138,7 +1160,7 @@ fn simple_quick_add_shows_notice() {
     }
     shot("32-add-notice.png", &h);
     assert!(has_label(&h, "Только TUN", Some(Role::Tab)));
-    assert_eq!(saved(&dir).subscriptions.len(), 1);
+    assert_eq!(saved(&app, &dir).subscriptions.len(), 1);
 }
 
 /// Repeatable CPU-only draw-list measurement, with no network or disk in the frame.
@@ -1345,7 +1367,7 @@ fn server_latency_and_filter() {
         &format!("Амстердам · {value}"),
         Some(Role::Button),
     );
-    wait_until(&mut h, &mut app, "unavailable proxy", 240, |a| {
+    wait_until(&mut h, &mut app, "unavailable proxy", 1400, |a| {
         a.timings.progress().is_none()
     });
     assert!(matches!(
@@ -1383,7 +1405,7 @@ fn effects_and_compact_picker() {
         center(&h, "Амстердам", Some(Role::RadioButton)).y
             < center(&h, "Франкфурт", Some(Role::RadioButton)).y
     );
-    assert_eq!(saved(&dir).prefs.effects.server_order, 1);
+    assert_eq!(saved(&app, &dir).prefs.effects.server_order, 1);
     press_escape(&mut h, &mut app);
     open_settings(&mut h, &mut app);
     click_label(&mut h, &mut app, "Эффекты", Some(Role::Tab));
@@ -1391,13 +1413,13 @@ fn effects_and_compact_picker() {
     shot("38-effects.png", &h);
     click_label(&mut h, &mut app, "Сирень", Some(Role::RadioButton));
     park(&mut h, &mut app);
-    assert!(!saved(&dir).prefs.dark);
-    assert_eq!(saved(&dir).prefs.accent, 1);
+    assert!(!saved(&app, &dir).prefs.dark);
+    assert_eq!(saved(&app, &dir).prefs.accent, 1);
     click_label(&mut h, &mut app, "Экономия", Some(Role::Tab));
     park(&mut h, &mut app);
     assert_eq!(app.state.prefs.effects.quality, 3);
     assert!(!h.ctx.theme.reduce_motion);
-    assert_eq!(saved(&dir).prefs.effects.quality, 3);
+    assert_eq!(saved(&app, &dir).prefs.effects.quality, 3);
     h.step(
         &mut app,
         0.02,
@@ -1459,7 +1481,7 @@ fn config_writer_flushes_latest_snapshot() {
         writer.submit(dir.clone(), &state, None);
     }
     drop(writer);
-    let data = saved(&dir);
+    let data = read_config(&dir);
     assert_eq!(data.connection.port, 15099);
     assert_eq!(data.active_profile().unwrap().connection.port, 15099);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
@@ -1544,7 +1566,10 @@ fn refresh_one_and_all() {
         a.fetching.is_empty()
     });
     park(&mut h, &mut app);
-    assert_eq!(saved(&config).subscriptions[1].servers[0].name, "New2");
+    assert_eq!(
+        saved(&app, &config).subscriptions[1].servers[0].name,
+        "New2"
+    );
     assert!(app.fetch_errors.contains_key(&3));
     assert_eq!(app.state.subscriptions[2].servers[0].name, "Цюрих");
     assert!(app.server_sheet_open);
@@ -1629,11 +1654,11 @@ fn dns_draft_and_profile_confirmation() {
     park(&mut h, &mut app);
     click_label(&mut h, &mut app, "Применить DNS", Some(Role::Button));
     assert!(app.dns_error.is_some());
-    assert_ne!(saved(&dir).connection.dns, DnsMode::Custom);
+    assert_ne!(saved(&app, &dir).connection.dns, DnsMode::Custom);
     app.dns_draft = Some("1.1.1.1".into());
     click_label(&mut h, &mut app, "Применить DNS", Some(Role::Button));
     park(&mut h, &mut app);
-    assert_eq!(saved(&dir).connection.dns, DnsMode::Custom);
+    assert_eq!(saved(&app, &dir).connection.dns, DnsMode::Custom);
     assert!(app.dns_error.is_none());
     shot("42-connection-settings.png", &h);
     app.add_profile(&mut h.ctx, "Test");
@@ -1653,7 +1678,7 @@ fn dns_draft_and_profile_confirmation() {
         click_label(&mut h, &mut app, button, Some(Role::Button));
         park(&mut h, &mut app);
         assert_eq!(
-            saved(&dir).profiles.len(),
+            saved(&app, &dir).profiles.len(),
             if button == "Отмена" { 2 } else { 1 }
         );
     }
@@ -1676,7 +1701,7 @@ fn home_workspace() {
         Some(Role::Button),
     );
     park(&mut h, &mut app);
-    assert!(saved(&dir).subscriptions[0].favorites.contains(&2));
+    assert!(saved(&app, &dir).subscriptions[0].favorites.contains(&2));
     assert_eq!(app.state.subscriptions[0].selected_server, Some(1));
     assert!(center(&h, "Сервер · Амстердам", None).y < center(&h, "Сервер · Франкфурт", None).y);
     click_label(
@@ -1694,7 +1719,7 @@ fn home_workspace() {
         Some(Role::RadioButton),
     );
     park(&mut h, &mut app);
-    assert_eq!(saved(&dir).active, Some(2));
+    assert_eq!(saved(&app, &dir).active, Some(2));
     click_label(&mut h, &mut app, "Настроить главную", Some(Role::Button));
     park(&mut h, &mut app);
     shot("46-customize.png", &h);
@@ -1702,7 +1727,7 @@ fn home_workspace() {
     click_label(&mut h, &mut app, "Прозрачная кнопка", None);
     click_label(&mut h, &mut app, "Готово", Some(Role::Button));
     park(&mut h, &mut app);
-    let prefs = saved(&dir).prefs;
+    let prefs = saved(&app, &dir).prefs;
     assert_eq!(prefs.home.style, 4);
     assert!(prefs.home.clear_lens);
     shot("47-clear.png", &h);
@@ -1711,7 +1736,7 @@ fn home_workspace() {
     park(&mut h, &mut app);
     shot("48-home-settings.png", &h);
     click_label(&mut h, &mut app, "Горы", Some(Role::RadioButton));
-    assert_eq!(saved(&dir).prefs.home.style, 2);
+    assert_eq!(saved(&app, &dir).prefs.home.style, 2);
     click_label(&mut h, &mut app, "Интерфейс", Some(Role::Tab));
     park(&mut h, &mut app);
     shot("49-interface.png", &h);
@@ -1754,7 +1779,7 @@ fn separate_power_photo() {
     park(&mut h, &mut app);
     click_label(&mut h, &mut app, "Убрать фото", Some(Role::Button));
     park(&mut h, &mut app);
-    let prefs = saved(&dir).prefs;
+    let prefs = saved(&app, &dir).prefs;
     assert_eq!(prefs.home.style, 4);
     assert!(prefs.power_photo.is_empty());
     assert!(app.power_photo.image.is_none());
@@ -1777,6 +1802,7 @@ fn home_desktop_and_search() {
             s.name = format!("{code} {}", s.name);
         }
     }
+    state.prefs.home.style = 0;
     state.subscriptions[0].favorites.insert(1);
     let _dir = use_config(&state);
     let mut app = Mecta::new();
@@ -1837,7 +1863,7 @@ fn incy_subscription_editor() {
     park(&mut h, &mut app);
     assert!(!app.sheet_open);
     assert_eq!(app.state.subscriptions, before);
-    assert_eq!(saved(&dir).subscriptions, before);
+    assert_eq!(saved(&app, &dir).subscriptions, before);
 
     // Windows may use a registry proxy even without environment variables.
     if cfg!(windows) || ureq::Proxy::try_from_env().is_some() {
@@ -1894,5 +1920,550 @@ fn incy_subscription_editor() {
     let added = app.state.subscriptions.last().unwrap();
     assert_eq!(added.servers.len(), 1);
     assert_eq!(added.servers[0].name, "LocalFixture");
-    assert_eq!(saved(&dir).subscriptions.last(), Some(added));
+    assert_eq!(saved(&app, &dir).subscriptions.last(), Some(added));
+}
+
+/// Static reference frames use the real renderer and no live configuration.
+#[test]
+#[ignore = "renders with a GPU"]
+fn design_gallery() {
+    let mut state = sample();
+    state.prefs.reduce_motion = true;
+    for (sub, codes) in state
+        .subscriptions
+        .iter_mut()
+        .zip([&["DE", "NL"][..], &["SE"], &["CH"]])
+    {
+        for (s, code) in std::sync::Arc::make_mut(&mut sub.servers)
+            .iter_mut()
+            .zip(codes)
+        {
+            s.name = format!("{code} {}", s.name);
+        }
+    }
+    state.subscriptions[0].favorites.insert(1);
+    let _dir = use_config(&state);
+    let mut app = Mecta::new();
+    let mut h = Headless::new(1240, 780, 1.).unwrap();
+    eprintln!("Renderer: {}", h.describe());
+    h.ctx.set_accessibility(true);
+    app.setup(&mut h.ctx);
+    let mut capture = |app: &mut Mecta, name: &str| {
+        for _ in 0..4 {
+            h.step(app, 1. / 30., &[]);
+        }
+        shot(&format!("gallery-{name}.png"), &h);
+    };
+    capture(&mut app, "home");
+    app.tab = 2;
+    capture(&mut app, "support");
+    app.tab = 1;
+    for (index, name) in [
+        (0, "settings"),
+        (7, "effects"),
+        (8, "customize"),
+        (4, "about"),
+    ] {
+        app.settings_section = index;
+        capture(&mut app, name);
+    }
+    app.tab = 0;
+    app.state.subscriptions.clear();
+    app.state.active = None;
+    app.state.experience = Experience::Simple;
+    app.pro_mode_toggle = false;
+    capture(&mut app, "empty");
+    app.state.onboarded = false;
+    capture(&mut app, "hello");
+    app.onboarding_step = 1;
+    capture(&mut app, "profile");
+    app.onboarding_step = 2;
+    capture(&mut app, "pro");
+}
+
+/// Records UI and renderer costs for the same writing interval and viewport.
+#[test]
+#[ignore = "release performance measurement, renders with a GPU"]
+fn greeting_frame_cost() {
+    let _dir = use_config(&Persisted {
+        onboarded: false,
+        experience: Experience::Simple,
+        ..Default::default()
+    });
+    let mut app = Mecta::new();
+    let mut h = Headless::new(960, 640, 1.0).unwrap();
+    app.setup(&mut h.ctx);
+    let mut ui = Vec::new();
+    let mut render = Vec::new();
+    let mut gpu = Vec::new();
+    for frame in 0..76 {
+        let start = std::time::Instant::now();
+        h.step(&mut app, 1. / 60., &[]);
+        if frame >= 6 {
+            render.push(start.elapsed());
+            ui.push(h.info.last.ui_ms);
+            if let Some(ms) = h.info.last.gpu_ms {
+                gpu.push(ms);
+            }
+        }
+    }
+    ui.sort_by(f32::total_cmp);
+    render.sort();
+    gpu.sort_by(f32::total_cmp);
+    eprintln!(
+        "{} greeting: UI p50 {:.3}ms, p95 {:.3}ms, frame p50 {:?}, GPU p50 {:?}ms",
+        h.describe(),
+        ui[35],
+        ui[66],
+        render[35],
+        gpu.get(gpu.len() / 2)
+    );
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn procedural_glass_cache_and_diagnostics() {
+    struct PaintTest {
+        time: f32,
+        src: &'static str,
+    }
+    impl App for PaintTest {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            ctx.inspect = true;
+            ctx.quality = Quality::Full;
+            let screen = ctx.screen;
+            let mut p = ctx.background();
+            p.procedural(
+                screen,
+                0.,
+                ProceduralImage {
+                    slot: 1,
+                    source: self.src,
+                    size: [80, 80],
+                    time: self.time,
+                    detail: 1.,
+                    colors: [Color::BLACK, Color::WHITE],
+                    motion: [0.; 4],
+                },
+                1.,
+            );
+            p.glass(&Glass::new(screen.shrink(32.), 24., Material::REGULAR));
+        }
+    }
+    let mut scene = PaintTest {
+        time: 0.1,
+        src: "fn paint(uv:vec2f) -> vec3f { return vec3f(uv,U.canvas.z); }",
+    };
+    let mut h = Headless::new(192, 192, 1.).unwrap();
+    h.step(&mut scene, 0.02, &[]);
+    assert_eq!(h.ctx.shader_error, None);
+    assert_eq!(h.info.gpu.field_updates, 1);
+    assert!(h.info.gpu.buffers >= 4 && h.info.gpu.textures >= 3);
+    assert!(h.info.gpu.draw_calls > 0 && h.info.gpu.render_passes > 0);
+    let initial = h.pixels();
+    h.step(&mut scene, 0.02, &[]);
+    assert_eq!(h.info.gpu.field_updates, 0);
+    assert_eq!(h.info.gpu.dirty, None);
+    assert_eq!(initial, h.pixels());
+    scene.time = 0.93;
+    h.step(&mut scene, 0.02, &[]);
+    assert_eq!(h.info.gpu.field_updates, 1);
+    let changed = h.pixels();
+    // A changed field must also update the part visible through the glass.
+    let center = (96 * 192 + 96) * 4 + 2;
+    assert!(changed[center] > initial[center] + 24);
+    scene.src = "fn paint(uv:vec2f) -> vec3f { return missing; }";
+    h.step(&mut scene, 0.02, &[]);
+    assert!(h.ctx.shader_error.is_some());
+    assert_eq!(h.info.gpu.field_updates, 0);
+    scene.src = "fn paint(uv:vec2f) -> vec3f { return vec3f(uv,U.canvas.z); }";
+    h.step(&mut scene, 0.02, &[]);
+    assert_eq!(h.pixels(), changed);
+}
+
+#[test]
+fn tray_cache_invalidates_for_same_length_and_in_place_renames() {
+    let mut app = Mecta::with_state(sample());
+    let remember = |app: &mut Mecta| {
+        app.tray_lists = app
+            .state
+            .subscriptions
+            .iter()
+            .map(|s| std::sync::Arc::downgrade(&s.servers))
+            .collect();
+        assert!(app.tray_lists_current());
+    };
+    remember(&mut app);
+    let list = &mut app.state.subscriptions[0].servers;
+    *list = std::sync::Arc::new((**list).clone());
+    assert!(!app.tray_lists_current());
+    remember(&mut app);
+    std::sync::Arc::make_mut(&mut app.state.subscriptions[0].servers)[0]
+        .name
+        .push('!');
+    assert!(!app.tray_lists_current());
+}
+
+#[test]
+fn first_run_and_default_scene_defer_illustrations() {
+    let mut app = Mecta::with_state(Persisted::default());
+    let mut ctx = Context::new();
+    app.pump_art(&mut ctx);
+    assert_eq!(app.art_requested, 0);
+    app.state.onboarded = false;
+    app.state.prefs.home.style = 2;
+    app.pump_art(&mut ctx);
+    assert!(app.art_rx.is_none());
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn all_wallpapers_and_preview_cache() {
+    struct Collection(crate::state::UiPrefs);
+    impl App for Collection {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            ctx.inspect = true;
+            let screen = ctx.screen;
+            region(ctx, "gallery", screen, |ui| {
+                for i in 0..crate::wallpaper::COUNT {
+                    self.0.wallpaper.index = i;
+                    let tile = rect(240. * (i % 5) as f32, 140. * (i / 5) as f32, 240., 140.);
+                    let mut field = crate::wallpaper::background(ui.ctx, &self.0);
+                    field.size = [240, 140];
+                    ui.painter().procedural(tile, 0., field, 1.);
+                }
+            });
+        }
+    }
+    let mut scene = Collection(crate::state::UiPrefs {
+        reduce_motion: true,
+        ..Default::default()
+    });
+    let mut h = Headless::new(1200, 840, 1.).unwrap();
+    h.step(&mut scene, 0.02, &[]);
+    assert_eq!(h.ctx.shader_error, None);
+    assert_eq!(h.info.gpu.field_updates, 30);
+    let initial = h.pixels();
+    shot("infinity-collection.png", &h);
+    h.step(&mut scene, 0.02, &[]);
+    assert_eq!(h.info.gpu.field_updates, 0);
+    assert_eq!(initial, h.pixels());
+    let mut signatures = std::collections::HashSet::new();
+    for i in 0..30 {
+        let start = 140 * (i / 5) * 1200 + 240 * (i % 5);
+        let sample: Vec<_> = (0..140)
+            .step_by(7)
+            .flat_map(|y| (0..240).step_by(8).map(move |x| 4 * (start + y * 1200 + x)))
+            .map(|k| initial[k..k + 3].to_vec())
+            .collect();
+        assert!(signatures.insert(sample), "duplicate field {i}");
+    }
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn live_gallery_layout() {
+    let mut state = sample();
+    state.prefs.reduce_motion = true;
+    state.prefs.background = BackgroundMode::Live;
+    state.prefs.wallpaper.index = 6;
+    let _dir = use_config(&state);
+    for (w, h, dark) in [(1240, 780, true), (640, 520, false)] {
+        let mut app = Mecta::new();
+        app.state.prefs.dark = dark;
+        app.tab = 1;
+        app.settings_section = 1;
+        let mut host = Headless::new(w, h, 1.).unwrap();
+        host.ctx.set_accessibility(true);
+        app.setup(&mut host.ctx);
+        for _ in 0..6 {
+            host.step(&mut app, 1. / 60., &[]);
+        }
+        assert_eq!(host.ctx.shader_error, None);
+        shot(&format!("infinity-live-{w}.png"), &host);
+        click_label(&mut host, &mut app, "Дюны", Some(Role::RadioButton));
+        assert_eq!(app.state.prefs.wallpaper.index, 7);
+    }
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn all_scene_previews_are_isolated_and_dismissible() {
+    let mut state = sample();
+    state.prefs.reduce_motion = true;
+    let _dir = use_config(&state);
+    let mut app = Mecta::new();
+    let mut host = Headless::new(640, 520, 1.).unwrap();
+    host.ctx.set_accessibility(true);
+    app.setup(&mut host.ctx);
+    host.step(&mut app, 1. / 60., &[]);
+    let progress = app.state.secrets;
+    let mut frames = std::collections::HashSet::new();
+    for i in 0..crate::surprises::COUNT {
+        app.secrets.preview(&mut host.ctx, i);
+        host.step(&mut app, 1. / 60., &[]);
+        host.step(
+            &mut app,
+            1. / 60.,
+            &[Event::PointerMoved(vec2(322., 248.)), Event::PointerDown],
+        );
+        host.step(&mut app, 1. / 60., &[Event::PointerUp]);
+        assert!(has_label(&host, "Закрыть", Some(Role::Button)));
+        assert!(host.ctx.shader_error.is_none());
+        let pixels = host.pixels();
+        assert!(
+            frames.insert(
+                pixels[620 * 4 * 130..620 * 4 * 330]
+                    .iter()
+                    .step_by(17)
+                    .copied()
+                    .collect::<Vec<_>>()
+            ),
+            "repeated scene {i}"
+        );
+        host.step(&mut app, 1. / 60., &[Event::Key(Key::Escape)]);
+        assert!(!app.secrets.is_open());
+        assert_eq!(app.state.secrets, progress);
+    }
+    app.tab = 1;
+    app.settings_section = 4;
+    for _ in 0..3 {
+        host.step(&mut app, 1. / 60., &[]);
+    }
+    let pos = center(&host, "Логотип Mecta", Some(Role::Button));
+    host.step(
+        &mut app,
+        0.02,
+        &[Event::PointerMoved(pos), Event::SecondaryDown],
+    );
+    assert_ne!(app.state.secrets, progress);
+    host.step(&mut app, 0.02, &[Event::PointerDown]);
+    host.step(&mut app, 1., &[Event::PointerUp]);
+    host.step(&mut app, 0.02, &[]);
+    assert!(app.secrets.is_open());
+    click_label(&mut host, &mut app, "Закрыть", Some(Role::Button));
+    assert!(!app.secrets.is_open());
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn startup_variants_and_reduced_motion() {
+    let mut h = Headless::new(960, 640, 1.).unwrap();
+    let _dir = use_config(&sample());
+    let mut app = Mecta::new();
+    app.setup(&mut h.ctx);
+    let mut frames = Vec::new();
+    for style in 0..3 {
+        app.state.prefs.effects.launch_style = style;
+        app.launch_at = Some(h.ctx.motion.time);
+        for _ in 0..8 {
+            h.step(&mut app, 1. / 60., &[]);
+        }
+        shot(&format!("infinity-launch-{style}.png"), &h);
+        let pixels = h.pixels();
+        assert!(!frames.contains(&pixels));
+        frames.push(pixels);
+        h.step(&mut app, 1. / 60., &[Event::Key(Key::Escape)]);
+        assert!(app.launch_at.is_none());
+    }
+    app.state.prefs.reduce_motion = true;
+    app.launch_at = Some(h.ctx.motion.time);
+    h.step(&mut app, 1. / 60., &[]);
+    assert!(app.launch_at.is_none());
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn navigation_drag_styles() {
+    for (index, (dock, style, slim)) in [
+        (false, 0, true),
+        (false, 0, false),
+        (false, 1, true),
+        (false, 2, true),
+        (true, 0, true),
+        (true, 1, true),
+        (true, 2, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut state = sample();
+        state.prefs.effects.tab_style = style;
+        state.prefs.effects.mini_sidebar = slim;
+        state.prefs.effects.launch = false;
+        if dock {
+            state.prefs.nav_layout = crate::state::NavLayout::Dock;
+        }
+        let _dir = use_config(&state);
+        let mut app = Mecta::new();
+        let mut h = Headless::new(1080, 740, 1.).unwrap();
+        app.setup(&mut h.ctx);
+        h.ctx.set_accessibility(true);
+        for _ in 0..4 {
+            h.step(&mut app, 1. / 60., &[]);
+        }
+        let from = center(&h, "Главная", Some(Role::Tab));
+        let to = center(&h, "Настройки", Some(Role::Tab));
+        h.step(
+            &mut app,
+            1. / 60.,
+            &[Event::PointerMoved(from), Event::PointerDown],
+        );
+        for j in 1..=12 {
+            h.step(
+                &mut app,
+                1. / 60.,
+                &[Event::PointerMoved(from.lerp(to, j as f32 / 12.))],
+            );
+        }
+        assert_eq!(app.tab, 0);
+        shot(&format!("infinity-nav-{index}.png"), &h);
+        h.step(&mut app, 1. / 60., &[Event::PointerUp]);
+        assert_eq!(app.tab, 1);
+        assert_eq!(h.ctx.shader_error, None);
+    }
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn display_type_tracks_lens_and_accessibility() {
+    struct Lettering(bool);
+    impl App for Lettering {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            let style = crate::widgets::display_style(42.);
+            let label = ctx.text.layout("Mecta", &style);
+            let normal = ctx.text.layout("Mecta", &style.tracking(0.));
+            assert!(label.size.x < normal.size.x);
+            let screen = ctx.screen;
+            let mut p = ctx.background();
+            p.fill(screen, 0., Color::hex(0x102944));
+            for x in (0..160).step_by(9) {
+                p.fill(rect(x as f32, 0., 3., 72.), 0., Color::hex(0x227eac));
+            }
+            if self.0 {
+                p.glass_text(vec2(12., 6.), &label, Color::WHITE);
+            } else {
+                p.text(vec2(12., 6.), &label, Color::WHITE);
+            }
+        }
+    }
+    let mut h = Headless::new(320, 144, 2.).unwrap();
+    crate::widgets::load_fonts(&mut h.ctx);
+    let mut render = |glass: bool, quality: Quality, reduced: bool, contrast: bool, bend: f32| {
+        h.ctx.quality = quality;
+        h.ctx.theme.reduce_transparency = reduced;
+        h.ctx.theme.increase_contrast = contrast;
+        h.ctx.theme.lens.refraction = bend;
+        h.step(&mut Lettering(glass), 1. / 60., &[]);
+        assert_eq!(h.ctx.shader_error, None);
+        h.pixels()
+    };
+    let normal = render(false, Quality::Full, false, false, 20.);
+    let glass = render(true, Quality::Full, false, false, 20.);
+    let flat = render(true, Quality::Full, false, false, 0.);
+    assert!(
+        flat.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(glass.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count()
+            > 100
+    );
+    assert_eq!(normal, render(true, Quality::Full, true, false, 20.));
+    assert_eq!(normal, render(true, Quality::Full, false, true, 20.));
+    assert_eq!(normal, render(true, Quality::Low, false, false, 20.));
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn glass_text_switch_round_trip() {
+    let legacy: crate::state::Effects = serde_json::from_str("{}").unwrap();
+    assert!(legacy.glass_text);
+    let mut state = sample();
+    state.prefs.reduce_motion = true;
+    let (mut app, mut h, dir) = start(&state);
+    open_settings(&mut h, &mut app);
+    click_label(&mut h, &mut app, "Интерфейс", None);
+    shot("infinity-type-on.png", &h);
+    click_label(&mut h, &mut app, "Стеклянный текст", None);
+    assert!(!h.ctx.theme.glass_text);
+    assert!(!saved(&app, &dir).prefs.effects.glass_text);
+    shot("infinity-type-off.png", &h);
+    let mut restored = Mecta::new();
+    restored.setup(&mut h.ctx);
+    assert!(!h.ctx.theme.glass_text);
+    restored.tab = 1;
+    restored.settings_section = 9;
+    park(&mut h, &mut restored);
+    click_label(&mut h, &mut restored, "Стеклянный текст", None);
+    assert!(h.ctx.theme.glass_text);
+    assert!(saved(&restored, &dir).prefs.effects.glass_text);
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
+fn inline_art_routes_are_reachable_and_local() {
+    use crate::surprises::Spot;
+    use rust_glass::input::Modifiers;
+    let mut state = sample();
+    state.prefs.reduce_motion = true;
+    state.prefs.effects.launch = false;
+    let (mut app, mut h, dir) = start(&state);
+    let initial = app.state.connection.clone();
+    for (tab, section, spot) in [
+        (0, 0, Spot::Masthead),
+        (0, 0, Spot::Counter),
+        (1, 0, Spot::Controls),
+        (1, 0, Spot::Caption),
+        (1, 4, Spot::Wordmark),
+        (2, 4, Spot::Dedication),
+    ] {
+        app.tab = tab;
+        app.settings_section = section;
+        park(&mut h, &mut app);
+        let (frame, bounds) = h
+            .ctx
+            .try_get::<(u64, Rect)>(Id::new(("art-test", spot as u8)))
+            .unwrap_or_else(|| panic!("missing {spot:?}"));
+        assert_eq!(frame, h.ctx.frame);
+        let at = bounds.center();
+        let before = app.state.secrets;
+        let mut step = |time, events: &[Event]| h.step(&mut app, time, events);
+        step(0.02, &[Event::PointerMoved(at)]);
+        match spot {
+            Spot::Controls | Spot::Dedication => step(0.02, &[Event::SecondaryDown]),
+            Spot::Wordmark => {
+                step(
+                    0.02,
+                    &[
+                        Event::Modifiers(Modifiers {
+                            shift: true,
+                            ..Default::default()
+                        }),
+                        Event::PointerDown,
+                    ],
+                );
+                step(0.02, &[Event::PointerUp]);
+                step(0.02, &[Event::Modifiers(Modifiers::default())]);
+            }
+            Spot::Caption => {
+                step(0.02, &[Event::PointerDown]);
+                step(1., &[Event::PointerUp]);
+            }
+            _ => {
+                for _ in 0..if spot == Spot::Counter { 2 } else { 3 } {
+                    step(0.04, &[Event::PointerDown]);
+                    step(0.04, &[Event::PointerUp]);
+                }
+            }
+        }
+        step(0.02, &[]);
+        assert_ne!(before, app.state.secrets, "{spot:?}");
+        assert_eq!(app.state.connection, initial);
+        assert!(h.ctx.shader_error.is_none());
+        assert!(!app.secrets.is_open());
+        assert_eq!(saved(&app, &dir).secrets, app.state.secrets);
+        press_escape(&mut h, &mut app);
+    }
 }

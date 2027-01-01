@@ -4,9 +4,25 @@
 
 Mecta is a native Rust desktop client for managing subscriptions, profiles and local sing-box or Xray sessions. It renders with Rust Glass and wgpu. The interface is available in Russian and English.
 
+## Mecta 1.2.0 · Infinity
+
+- **Home and navigation.** The connection control, active server and searchable subscription list share one workspace. Hold a tab and drag across the dock or either sidebar to move the glass selection. The narrow sidebar keeps a square selection. Choose labels, text or icons under **Settings → Interface**.
+- **Glass and typography.** Refraction follows the edges of controls and the strokes of display text. **Settings → Interface → Glass text** switches the effect on or off instantly. Small text stays solid. Higher contrast, reduced transparency and power saving also use solid lettering.
+- **Motion and startup.** Spring transitions keep their velocity when redirected. Choose one of three launch animations, skip with Esc or disable them. The updated first launch lets you preview colors and set up a profile.
+- **Backgrounds.** Browse 30 live wallpapers across six collections. Adjust color, motion and detail or keep a personal image.
+- **About and diagnostics.** The new About page pairs the Mecta mark with interactive ASCII art. An optional developer panel shows frame times, rendering resources and local runtime diagnostics. Its previews leave discovery progress unchanged.
+- **Linux.** Improved Wayland and X11 library discovery on NixOS systems with both 32-bit and 64-bit libraries.
+
+### Desktop installers
+
+- Linux x86-64 — run `chmod +x Mecta-Setup-linux-x64.run` followed by `./Mecta-Setup-linux-x64.run` in a desktop session with Bash and YAD installed.
+- Windows x64 — run `Mecta-Setup-x64.exe`. The NSIS wizard installs for the current user.
+
+Both installers ship without profiles, subscriptions, installation IDs, personal images, discovery progress or proxy engines. A new user gets the first-launch setup. Updating an existing installation preserves that user's local configuration.
+
 ## Getting started
 
-Build with a recent stable Rust toolchain supporting edition 2024. Windows builds require the MSVC C++ build tools. Linux needs a working desktop session and a compatible graphics driver.
+Build with a recent stable Rust toolchain supporting edition 2024. Windows builds support MSVC or MinGW-w64. The NSIS script expects the x86_64-pc-windows-gnu release executable. Linux needs a working desktop session and a compatible graphics driver.
 
 ```sh
 cargo build --release --locked
@@ -38,7 +54,7 @@ The envelope format is compatible with `@incy/link-encoder` 1.3.0. It uses AES-2
 
 ## Appearance and layout
 
-**Settings → Effects** includes four color schemes, compact spacing, graphics quality and expandable sections for motion, materials, layout and theme transfer. Tab switches, section changes, selections, buttons and toasts move on springs. Switching between the dock and the left or right sidebar animates the sidebar, top bar, dock bar, page bounds and toasts together through the same springs, so moving from the dock to either sidebar side, or from one side to the other, is continuous. **Motion** lets you tune animation speed and spring bounce or turn spring animations off for instant state changes. The compact layout is the default. The narrow sidebar option is under Layout. **Settings → Appearance** offers theme, accent, accessibility and navigation options. **Background** supports images, solid colors and gradients. The server picker remembers provider order, alphabetical order or lowest measured delay first, within each subscription.
+**Settings → Effects** includes four color schemes, compact spacing, graphics quality and expandable sections for motion, materials, layout and theme transfer. Tab switches, section changes, selections, buttons and toasts move on springs. Switching between the dock and the left or right sidebar animates the sidebar, top bar, dock bar, page bounds and toasts together through the same springs, so moving from the dock to either sidebar side, or from one side to the other, is continuous. **Motion** lets you tune animation speed and spring bounce or turn spring animations off for instant state changes. The compact layout is the default. The narrow sidebar option is under Interface. **Settings → Appearance** offers theme, accent, accessibility and navigation options. **Background** supports live scenes, images, solid colors and gradients. The server picker remembers provider order, alphabetical order or lowest measured delay first, within each subscription.
 
 ## Storage
 

@@ -161,11 +161,17 @@ impl Widget for Segmented<'_> {
 
         let thumb = thumb_rect(ui.ctx, vec2(ox + d.pos.value, rect.center().y), &f);
         let lift = f.lift.clamp(0.0, 1.0);
-        let knob =
-            self.knob.unwrap_or(if ui.surface.darkness() > 0.5 { Color::gray(0.42) } else { Color::WHITE });
-        let track_c = self.track.unwrap_or(ui.surface.fill_color());
-        let text_c = Color::BLACK.lerp(Color::WHITE, ui.surface.darkness());
-        let quiet_c = ui.surface.secondary_color().fade(0.78);
+        let dark = ui.surface.darkness() > 0.5;
+        let accent = ui.ctx.theme.fill(ui.ctx.theme.accent);
+        let knob = self.knob.unwrap_or_else(|| {
+            if dark { Color::hex(0x273953).lerp(accent, 0.42) } else { Color::WHITE.lerp(accent, 0.075) }
+        });
+        let track_c =
+            self.track.unwrap_or_else(|| ui.surface.fill_color().fade(if dark { 0.72 } else { 1. }));
+        let text_c = if knob.luma() > 0.57 { Color::hex(0x0a1427) } else { Color::WHITE };
+        let quiet_c = ui.surface.text_color().fade(if ui.ctx.theme.increase_contrast { 0.88 } else { 0.72 });
+        let hover = r.pointer.filter(|_| r.hovered).map(|p| nearest(p.x - ox));
+        let hot = ui.ctx.animate_bool(r.id.with("over"), hover.is_some(), Tuning::SNAP);
         // The face is painted as a separate platter below the labels, so the
         // labels stay sharp on top of it and both bend in the lens.
         let mut glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
@@ -175,7 +181,7 @@ impl Widget for Segmented<'_> {
         glass.material.depth *= 0.55;
         glass.material.dispersion *= 0.06;
         glass.material.dark_edge *= 0.10;
-        glass.material.inner_glow *= 1.9;
+        glass.material.inner_glow *= 1.1;
         glass.material.shadow *= 0.48;
         glass.material.shadow_radius *= 1.0 + 0.7 * lift;
         glass.material.shadow_y *= 1.0 + 0.9 * lift;
@@ -189,6 +195,11 @@ impl Widget for Segmented<'_> {
 
         let mut p = ui.painter();
         p.fill(rect, Corner::Capsule, track_c);
+        if let Some(i) = hover
+            && i != sel
+        {
+            p.fill(cells[i].shrink(1.), Corner::Capsule, quiet_c.fade(0.09 * hot));
+        }
         let outside = p.add_mask(thumb, Corner::Capsule, true, Feather::default());
         p.with_mask(outside, |p| {
             for (i, c) in cells.iter().enumerate() {

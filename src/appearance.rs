@@ -6,17 +6,21 @@ use crate::i18n::tr;
 use crate::state::{MaterialPreset, UiPrefs};
 
 /// Accent color choices shown in settings.
-pub const ACCENTS: [(Color, &str); 6] = [
+pub const ACCENTS: [(Color, &str); 8] = [
     (Color::hex(0x0A84FF), "Синий"),
     (Color::hex(0xAF52DE), "Фиолетовый"),
     (Color::hex(0xFF2D6F), "Розовый"),
     (Color::hex(0xFF9500), "Оранжевый"),
     (Color::hex(0x34C759), "Зелёный"),
     (Color::hex(0x8E8E93), "Графит"),
+    (Color::hex(0xFF683E), "Коралл"),
+    (Color::hex(0x10A7D0), "Лазурь"),
 ];
 
 /// English names matching [`ACCENTS`] by index.
-pub const ACCENTS_EN: [&str; 6] = ["Blue", "Purple", "Pink", "Orange", "Green", "Graphite"];
+pub const ACCENTS_EN: [&str; 8] = [
+    "Blue", "Purple", "Pink", "Orange", "Green", "Graphite", "Coral", "Azure",
+];
 
 /// Localized accent name at `index`, clamped to the palette.
 pub fn accent_name_at(index: usize) -> &'static str {
@@ -40,7 +44,14 @@ pub fn chosen_accent(prefs: &UiPrefs) -> Color {
 /// Copies the user's preferences into the rust-glass theme for this frame.
 pub fn apply(ctx: &mut Context, prefs: &UiPrefs) {
     let fx = &prefs.effects;
+    ctx.frame_limit = if fx.quality == 3 && fx.frame_limit == 0 {
+        30
+    } else {
+        fx.frame_limit
+    };
     ctx.quality = [Quality::Auto, Quality::Full, Quality::Reduced, Quality::Low][fx.quality.min(3)];
+    ctx.theme.reduce_motion = prefs.reduce_motion;
+    let accent = crate::motion::color(ctx, Id::new("accent-ink"), chosen_accent(prefs), fx.speed);
     let theme = &mut ctx.theme;
     let adapt = |mut m: Material| {
         m.blur *= fx.blur;
@@ -49,6 +60,11 @@ pub fn apply(ctx: &mut Context, prefs: &UiPrefs) {
         m.pinch *= fx.refraction;
         m.rim *= fx.highlights;
         m.light_spill *= fx.highlights;
+        m.inner_glow *= fx.highlights;
+        m.dispersion *= fx.refraction;
+        if prefs.reduce_transparency {
+            m.glass_tint_response = 1.0;
+        }
         m.shadow *= fx.shadows;
         m.liquidity = fx.liquidity;
         m
@@ -65,14 +81,15 @@ pub fn apply(ctx: &mut Context, prefs: &UiPrefs) {
     theme.lens = adapt(Material::LENS);
     theme.blob = adapt(Material::BLOB);
     theme.blob_labels = adapt(Material::BLOB_LABELS);
+    theme.glass_text = fx.glass_text;
     theme.body_size = fx.text_size;
     theme.caption_size = fx.text_size - 2.0;
+    theme.pointer_light = fx.parallax && fx.highlights > 0. && fx.quality != 3;
     theme.dark = prefs.dark;
-    theme.accent = chosen_accent(prefs);
+    theme.accent = accent;
     theme.color_fills = prefs.color_fills;
     theme.glass_tint = prefs.glass_tint.clamp(0.0, 1.0);
     theme.reduce_transparency = prefs.reduce_transparency;
-    theme.reduce_motion = prefs.reduce_motion;
     theme.increase_contrast = prefs.increase_contrast;
     theme.title_size = fx.text_size + 17.0;
     theme.control_height = 36.0;

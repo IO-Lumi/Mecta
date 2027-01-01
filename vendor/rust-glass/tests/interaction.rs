@@ -800,3 +800,63 @@ fn state_outlives_many_frames_of_a_busy_window() {
     rig.frame(&[], &mut |ctx: &mut Context| kept.set(ctx.try_get::<u32>(id)));
     assert_eq!(kept.get(), Some(42));
 }
+
+#[test]
+fn vertical_lens_commits_fast_release_and_cancels_outside() {
+    for style in [TabStyle::Combined, TabStyle::Circle, TabStyle::Text] {
+        let mut rig = Rig::new();
+        let selection = Cell::new(0);
+        let mut draw = |ctx: &mut Context| {
+            region(ctx, "rail", rect(40., 40., 70., 280.), |ui| {
+                let mut sel = selection.get();
+                TabBar::new(
+                    &mut sel,
+                    &[(Icon::Home, "Home"), (Icon::Gear, "Settings"), (Icon::Heart, "Support")],
+                )
+                .style(style)
+                .show_vertical(ui, Id::new("v-tabs"));
+                selection.set(sel);
+            });
+        };
+        rig.idle(3, &mut draw);
+        let pitch = 71.;
+        let first = vec2(75., 63.);
+        let last = first + vec2(0., 2. * pitch);
+        rig.frame(&[Event::PointerMoved(first), Event::PointerDown], &mut draw);
+        rig.idle(18, &mut draw);
+        rig.frame(&[Event::PointerMoved(last)], &mut draw);
+        assert_eq!(selection.get(), 0);
+        rig.frame(&[Event::PointerUp], &mut draw);
+        assert_eq!(selection.get(), 2);
+        rig.drag(last, vec2(250., 64.), &mut draw);
+        assert_eq!(selection.get(), 2);
+        rig.frame(&[Event::PointerMoved(last), Event::PointerDown], &mut draw);
+        rig.frame(&[Event::PointerMoved(first), Event::Key(Key::Escape)], &mut draw);
+        rig.frame(&[Event::PointerUp], &mut draw);
+        assert_eq!(selection.get(), 2);
+        rig.idle(160, &mut draw);
+        assert!(!rig.ctx.wants_repaint());
+    }
+}
+
+#[test]
+fn glass_labels_keep_accessibility_roles_and_bounds() {
+    use rust_glass::accessibility::Role;
+    let mut rig = Rig::new();
+    rig.ctx.set_accessibility(true);
+    let mut baseline = None;
+    for enabled in [true, false] {
+        rig.ctx.theme.glass_text = enabled;
+        rig.frame(&[], &mut |ctx| {
+            page(ctx, |ui| {
+                let heading = ui.glass_heading("Обзор");
+                let caption = ui.glass_text("Mecta", TextStyle::new(25.).tracking(-0.02), Color::WHITE);
+                let bounds = (heading.rect, caption.rect);
+                assert_eq!(bounds, *baseline.get_or_insert(bounds));
+            })
+        });
+        let nodes = rig.ctx.access_nodes();
+        assert!(nodes.iter().any(|n| n.role == Role::Heading && n.label == "Обзор"));
+        assert!(nodes.iter().any(|n| n.role == Role::Label && n.label == "Mecta"));
+    }
+}

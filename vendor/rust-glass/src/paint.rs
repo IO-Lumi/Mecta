@@ -48,7 +48,7 @@ pub(crate) struct GShapeInst {
     pub half: [f32; 2],
     pub radius: [f32; 2],
     pub power: f32,
-    pub pad: f32,
+    pub glyph: f32,
     pub tint: [f32; 4],
 }
 
@@ -103,6 +103,47 @@ const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
 const ARC: u32 = 4;
 const LINE: u32 = 5;
+// 6 is reserved for the half-resolution glass composite.
+const RIBBON: u32 = 7;
+const CATCHLIGHT: u32 = 8;
+
+/// A GPU image computed from four vectors and a trusted, built-in WGSL function
+/// `fn paint(uv: vec2f) -> vec3f`. The uniforms are `U.canvas` (width, height,
+/// time, detail), `U.light`, `U.shade` and `U.motion`. Origin is top left.
+/// Keep the source static and use a distinct, stable slot for each visible
+/// image. Reusing an identical image in the same frame has no extra GPU cost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProceduralImage {
+    /// Texture cache key independent of the order of drawing.
+    pub slot: u16,
+    /// App-supplied shader. No user or network input.
+    pub source: &'static str,
+    /// Render resolution, independent of the destination size.
+    pub size: [u32; 2],
+    /// Local time, can be held fixed between updates.
+    pub time: f32,
+    /// Detail level passed to the shader.
+    pub detail: f32,
+    /// Two colour inputs. Their RGB also supplies a compilation fallback.
+    pub colors: [Color; 2],
+    /// Application data such as parallax and selected variation.
+    pub motion: [f32; 4],
+}
+
+impl ProceduralImage {
+    pub(crate) fn id(&self) -> ImageId {
+        ImageId(0x8000_0000 | self.slot as u32)
+    }
+
+    pub(crate) fn uniforms(&self) -> [[f32; 4]; 4] {
+        [
+            [self.size[0] as f32, self.size[1] as f32, self.time, self.detail],
+            self.colors[0].to_array(),
+            self.colors[1].to_array(),
+            self.motion,
+        ]
+    }
+}
 
 /// Handle to an uploaded image. Index 0 is a white pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -125,6 +166,8 @@ pub(crate) struct LayerList {
 /// Flattened frame, consumed by the renderer.
 #[derive(Default)]
 pub(crate) struct DrawData {
+    pub fields: Vec<ProceduralImage>,
+    pub inspect: bool,
     pub shapes: Vec<ShapeInst>,
     pub glasses: Vec<GlassInst>,
     pub gshapes: Vec<GShapeInst>,
@@ -159,6 +202,7 @@ impl Paint {
             l.order.clear();
         }
         let d = &mut self.data;
+        d.fields.clear();
         d.shapes.clear();
         d.glasses.clear();
         d.gshapes.clear();
@@ -236,6 +280,8 @@ const ANY_IMAGE: ImageId = ImageId(u32::MAX);
 pub struct Painter<'a> {
     pub(crate) paint: &'a mut Paint,
     pub(crate) text: &'a mut TextEngine,
+    pub(crate) lens: &'a Material,
+    pub(crate) solid_text: bool,
     /// The layer painted into.
     pub layer: usize,
     /// Nothing is painted outside this rectangle.
@@ -361,6 +407,36 @@ impl Painter<'_> {
         self.push(s, ANY_IMAGE);
     }
 
+    /// Draws a two-colour flowing ribbon field in one rounded shape. The
+    /// caller owns the phase so a static field needs no animation frames.
+    /// The focal height and parallax offset are relative to the bounds.
+    pub fn ribbon(
+        &mut self,
+        rect: Rect,
+        corner: impl Into<Corner>,
+        colors: [Color; 2],
+        phase: f32,
+        height: f32,
+        offset: Vec2,
+    ) {
+        let mut s = self.base(rect, colors[0]);
+        self.round(&mut s, rect, corner.into());
+        s.kind = RIBBON;
+        s.color2 = colors[1].fade(self.opacity).to_array();
+        s.uv = [phase, height, offset.x, offset.y];
+        self.push(s, ANY_IMAGE);
+    }
+
+    /// One translucent reflection over a circular glass control. The light
+    /// direction moves independently of the refracting backdrop.
+    pub fn catchlight(&mut self, rect: Rect, tint: Color, tilt: Vec2) {
+        let mut s = self.base(rect, tint);
+        self.round(&mut s, rect, Corner::Capsule);
+        s.kind = CATCHLIGHT;
+        s.uv = [tilt.x, tilt.y, 0.0, 0.0];
+        self.push(s, ANY_IMAGE);
+    }
+
     /// Draws the outline of a rectangle, centered on its edge.
     pub fn stroke(&mut self, rect: Rect, corner: impl Into<Corner>, width: f32, color: Color) {
         let mut s = self.base(rect, color);
@@ -407,6 +483,45 @@ impl Painter<'_> {
         self.push(s, ANY_IMAGE);
     }
 
+    /// Paints a cached procedural image, respecting clip, rounded corners,
+    /// opacity, backdrop capture and dirty regions like any other image.
+    pub fn procedural(
+        &mut self,
+        rect: Rect,
+        corner: impl Into<Corner>,
+        mut field: ProceduralImage,
+        opacity: f32,
+    ) {
+        if self.hidden
+            || self.opacity * opacity <= 0.001
+            || !rect.is_positive()
+            || !rect.intersects(&self.clip)
+        {
+            return;
+        }
+        field.size = field.size.map(|v| v.clamp(1, 4096));
+        let fields = &mut self.paint.data.fields;
+        if let Some(old) = fields.iter().find(|f| f.slot == field.slot) {
+            debug_assert_eq!(*old, field, "different procedural images share a slot");
+            field = *old;
+        } else {
+            fields.push(field);
+        }
+        let mut s = self.base(rect, Color::white(opacity));
+        self.round(&mut s, rect, corner.into());
+        s.uv = [0., 0., 1., 1.];
+        s.kind = IMAGE;
+        // An image draw normally keeps its source forever. Include shader
+        // inputs in the draw-list fingerprint to invalidate just this area.
+        let mut h = field.source.as_ptr() as usize as u64;
+        for v in field.uniforms().into_iter().flatten() {
+            h = (h ^ v.to_bits() as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        s.color2 = std::array::from_fn(|i| ((h >> (i * 16)) & 65535) as f32);
+        s.pad = f32::from(field.slot) + 1.;
+        self.push(s, field.id());
+    }
+
     /// Draws the part `uv` (0 to 1 on both axes) of an image into `rect`,
     /// multiplied by `tint`.
     pub fn image(&mut self, rect: Rect, corner: impl Into<Corner>, image: ImageId, uv: Rect, tint: Color) {
@@ -420,6 +535,71 @@ impl Painter<'_> {
     /// Draws laid out text with its top left corner at `position`.
     pub fn text(&mut self, position: Vec2, layout: &Rc<TextLayout>, color: Color) {
         self.text_scaled(position, layout, color, 1.0, position);
+    }
+
+    /// Refractive display lettering. A short run shares one backdrop capture.
+    /// Small print, long runs, colour glyphs and accessibility modes use solid ink.
+    pub fn glass_text(&mut self, position: Vec2, layout: &Rc<TextLayout>, color: Color) {
+        let opacity = color.a * self.opacity;
+        if self.hidden || opacity <= 0.002 {
+            return;
+        }
+        if self.solid_text
+            || layout.font_size < 19.
+            || layout.glyphs.len() > 40
+            || layout.size.y > layout.font_size * 1.6
+        {
+            return self.text(position, layout, color);
+        }
+        let ppp = self.paint.ppp;
+        let start = self.paint.data.gshapes.len();
+        let mut lo = Vec2::splat(f32::MAX);
+        let mut hi = Vec2::splat(f32::MIN);
+        let near = self.clip.expand(layout.font_size * 1.5);
+        for g in &layout.glyphs {
+            if !near.contains(position + g.pos) {
+                continue;
+            }
+            let mut at = (position + g.pos) * ppp;
+            at.y = at.y.round();
+            let Some((e, origin)) = self.text.glyph(g, layout.font_size * ppp, at) else { continue };
+            if e.color {
+                self.paint.data.gshapes.truncate(start);
+                return self.text(position, layout, color);
+            }
+            let min = origin + e.offset;
+            let center = min + e.size * 0.5;
+            lo = lo.min(min);
+            hi = hi.max(min + e.size);
+            // Store texel coordinates: allocating later glyphs can grow the atlas.
+            self.paint.data.gshapes.push(GShapeInst {
+                center: [center.x, center.y],
+                half: [e.size.x * 0.5, e.size.y * 0.5],
+                glyph: 1.,
+                tint: e.uv.map(|v| v * self.text.atlas_size as f32),
+                ..GShapeInst::zeroed()
+            });
+        }
+        let count = self.paint.data.gshapes.len() - start;
+        if count == 0 {
+            return;
+        }
+        let inst = GlassInst {
+            bounds: [lo.x, lo.y, hi.x, hi.y],
+            clip: self.px(self.clip),
+            tint: color.to_array(),
+            shape_start: start as u32,
+            shape_count: count as u32,
+            mask: self.mask,
+            opacity,
+            magnify: 1.,
+            inner_amount: (layout.font_size * 0.22).min(10.)
+                * ppp
+                * (self.lens.refraction / Material::LENS.refraction).clamp(0., 2.),
+            rim: self.lens.rim.clamp(0., 2.),
+            ..GlassInst::zeroed()
+        };
+        self.push_glass(inst, None);
     }
 
     /// Draws text scaled around `origin`. It is rasterized close to its final
@@ -555,7 +735,7 @@ impl Painter<'_> {
                 half: [size.x * 0.5 * s, size.y * 0.5 * s],
                 radius: [rad.x * s, rad.y * s],
                 power: n,
-                pad: 0.0,
+                glyph: 0.0,
                 tint: tint.to_array(),
             });
         }
@@ -631,8 +811,12 @@ impl Painter<'_> {
             glow_radius: glow_radius * s,
             interior: [0.0; 4],
         };
+        self.push_glass(inst, g.stat_key);
+    }
+
+    fn push_glass(&mut self, inst: GlassInst, key: Option<u64>) {
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
-        l.glasses.push((inst, g.stat_key));
+        l.glasses.push((inst, key));
     }
 }

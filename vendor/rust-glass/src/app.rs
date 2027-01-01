@@ -248,6 +248,8 @@ struct Host<A: App> {
     clipboard: Option<arboard::Clipboard>,
     redraw: bool,
     was_animating: bool,
+    hidden: bool,
+    occluded: bool,
     error: Option<String>,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
@@ -269,6 +271,8 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     let mut host = Host {
         app,
         ctx: Context::new(),
+        hidden: !options.visible,
+        occluded: false,
         options,
         live: None,
         proxy: el.create_proxy(),
@@ -339,7 +343,9 @@ impl<A: App> Host<A> {
             if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
-        let renderer = Renderer::new(&gpu, format);
+        let mut renderer = Renderer::new(&gpu, format);
+        self.ctx.adapter = gpu.describe();
+        renderer.set_waker(self.ctx.waker());
         log::info!("rendering on {}", gpu.describe());
         Ok(Live { window, gpu, surface, config, renderer, cursor: Cursor::Default, access, ime: None })
     }
@@ -429,6 +435,9 @@ impl<A: App> Host<A> {
         let enc = Instant::now();
         let view = frame.texture.create_view(&Default::default());
         live.renderer.render(&self.ctx.paint.data, &view, width, height);
+        if let Some(error) = live.renderer.take_shader_error() {
+            self.ctx.shader_error = Some(error);
+        }
         live.window.pre_present_notify();
         live.gpu.queue.present(frame);
         let encode_ms = enc.elapsed().as_secs_f32() * 1000.0;
@@ -466,7 +475,8 @@ impl<A: App> Host<A> {
                 Cursor::NotAllowed => CursorIcon::NotAllowed,
             });
         }
-        self.was_animating = self.ctx.wants_repaint();
+        self.was_animating = self.ctx.wants_repaint() && self.ctx.motion.rate() > 0.;
+        self.redraw |= self.ctx.motion.step_pending();
         self.redraw |= self.was_animating;
         self.wake_at =
             self.ctx.repaint_deadline().map(|at| self.start + Duration::from_secs_f64(at.max(0.0)));
@@ -510,12 +520,17 @@ impl<A: App> Host<A> {
                 HostCommand::Close => el.exit(),
                 HostCommand::Hide => {
                     if let Some(l) = &self.live {
+                        self.hidden = true;
+                        self.ctx.visible = false;
                         l.window.set_visible(false);
                     }
                 }
                 HostCommand::Show => {
                     if let Some(l) = &self.live {
                         l.window.set_visible(true);
+                        self.hidden = false;
+                        self.occluded = false;
+                        self.ctx.visible = true;
                         l.window.set_minimized(false);
                         l.window.focus_window();
                         self.redraw = true;
@@ -556,6 +571,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         let ev = match ev {
             HostEvent::Access(ev) => ev,
             HostEvent::Wake => {
+                if !self.ctx.visible {
+                    self.ctx.time = self.start.elapsed().as_secs_f64();
+                }
                 self.app.wake(&mut self.ctx);
                 self.run_commands(el);
                 self.redraw = true;
@@ -621,6 +639,13 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.hidden
+                    || self.occluded
+                    || self.live.as_ref().is_some_and(|l| l.window.is_minimized() == Some(true))
+                {
+                    return;
+                }
+                self.ctx.visible = true;
                 self.redraw = false;
                 self.frame();
                 dirty = false;
@@ -705,7 +730,8 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
-            WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
+            WindowEvent::Occluded(occluded) => self.occluded = occluded,
+            WindowEvent::ThemeChanged(_) => {}
             _ => dirty = false,
         }
         self.redraw |= dirty;
@@ -722,11 +748,30 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         self.run_commands(el);
         let Some(live) = &mut self.live else { return };
         let now = Instant::now();
+        // The event loop still services tray, worker and access events while
+        // hidden. Stop the presentation clock, including scheduled repaints.
+        let visible = !(self.hidden || self.occluded || live.window.is_minimized() == Some(true));
+        self.ctx.visible = visible;
+        if !visible {
+            self.ctx.freeze_motion = true;
+            self.was_animating = false;
+            self.wake_at = None;
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         if self.wake_at.is_some_and(|at| at <= now) {
             self.wake_at = None;
             self.redraw = true;
         }
         if self.redraw {
+            let hz = self.ctx.frame_limit;
+            if hz > 0 {
+                let next = self.last + Duration::from_secs_f64(1. / f64::from(hz));
+                if next > now {
+                    el.set_control_flow(ControlFlow::WaitUntil(next));
+                    return;
+                }
+            }
             live.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
             return;

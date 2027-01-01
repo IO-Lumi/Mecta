@@ -38,6 +38,7 @@ impl Headless {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let renderer = Renderer::new(&gpu, format);
         let mut ctx = Context::new();
+        ctx.adapter = gpu.describe();
         ctx.quality = crate::Quality::Full;
         let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("headless"),
@@ -90,6 +91,9 @@ impl Headless {
         let view = &self.view;
         let t1 = std::time::Instant::now();
         self.renderer.render(&self.ctx.paint.data, view, self.size.0, self.size.1);
+        if let Some(error) = self.renderer.take_shader_error() {
+            self.ctx.shader_error = Some(error);
+        }
         self.info.encode_ms = t1.elapsed().as_secs_f32() * 1000.0;
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let stats = self.renderer.poll_stats();

@@ -63,6 +63,8 @@ pub struct TextStyle {
     pub size: f32,
     /// Font weight.
     pub weight: Weight,
+    /// Additional advance in em, applied when shaping, including for caret positions.
+    pub tracking: f32,
     /// Use the monospace font.
     pub mono: bool,
     /// Wrap lines at this width in points. `None` keeps one line.
@@ -74,11 +76,16 @@ pub struct TextStyle {
 impl TextStyle {
     /// Creates a regular, unwrapped style of `size` points.
     pub fn new(size: f32) -> Self {
-        Self { size, weight: Weight::Regular, mono: false, wrap: None, align: TextAlign::Left }
+        Self { size, weight: Weight::Regular, tracking: 0., mono: false, wrap: None, align: TextAlign::Left }
     }
     /// Sets the weight.
     pub fn weight(mut self, weight: Weight) -> Self {
         self.weight = weight;
+        self
+    }
+    /// Adjusts spacing between letters in em.
+    pub fn tracking(mut self, em: f32) -> Self {
+        self.tracking = em;
         self
     }
     /// Uses the monospace font.
@@ -358,6 +365,7 @@ impl TextEngine {
         text.hash(&mut h);
         st.size.to_bits().hash(&mut h);
         st.weight.hash(&mut h);
+        st.tracking.to_bits().hash(&mut h);
         st.mono.hash(&mut h);
         st.wrap.map(f32::to_bits).hash(&mut h);
         st.align.hash(&mut h);
@@ -376,7 +384,10 @@ impl TextEngine {
         let px = st.size * ppp;
         let line_h = (px * 1.28).round();
         let family = if st.mono { self.mono.clone() } else { self.sans.clone() };
-        let attrs = Attrs::new().family(Family::Name(&family)).weight(CtWeight(st.weight.value()));
+        let attrs = Attrs::new()
+            .family(Family::Name(&family))
+            .weight(CtWeight(st.weight.value()))
+            .letter_spacing(st.tracking);
         let align = match st.align {
             TextAlign::Left => None,
             TextAlign::Center => Some(CtAlign::Center),

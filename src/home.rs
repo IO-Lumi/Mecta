@@ -46,105 +46,135 @@ pub fn page(ui: &mut Ui, app: &mut Mecta) {
         .insets(14., 16.)
         .fade(8., 10.)
         .show(ui, |ui| {
-            ui.with_max_width(if home.wide { 1480. } else { 960. }, |ui| {
-                ui.spacing = gap;
-                header(ui, app, ink);
-                let width = ui.available_width();
-                let stacked = width < if home.options { 780. } else { 640. };
-                let total = (height - 76. - gap).clamp(420., 800.);
-                let left = if stacked {
-                    width
-                } else if home.options {
-                    (width * 0.49).clamp(390., 636.)
+            let empty = app.state.subscriptions.is_empty();
+            ui.with_max_width(
+                if home.wide {
+                    if empty { 1050. } else { 1480. }
                 } else {
-                    (width * 0.34).clamp(320., 460.)
-                };
-                // The current-server card is only meaningful once a
-                // subscription exists; without one the hero uses its space.
-                let has_current = app.state.active_subscription().is_some();
-                let footer = if !has_current {
-                    0.
-                } else if stacked {
-                    86.
-                } else {
-                    (total * 0.31).clamp(116., 210.)
-                };
-                let top = if stacked {
-                    (height * 0.47).clamp(246., 320.)
-                } else if has_current {
-                    total - footer - gap
-                } else {
-                    total
-                };
-                let main = ui.allocate(vec2(width, top + gap + footer));
-                let x = main.min.x;
-                let y = main.min.y;
-                let controls = if home.options {
-                    ((left - gap) * 0.46).clamp(174., 270.)
-                } else {
-                    0.
-                };
-                let pw = if home.options {
-                    left - controls - gap
-                } else {
-                    left
-                };
-                let px = if home.power_right { x + left - pw } else { x };
-                let power_area = Rect::from_min_size(vec2(px, y), vec2(pw, top));
-                let k = motion::reveal(ui.ctx, "home-power");
-                motion::with_fade(ui, k, |ui| {
-                    connection_panel(ui, power_area.translate(vec2(0.0, motion::rise(k))), app);
-                });
-                if home.options {
-                    let cx = if home.power_right { x } else { x + pw + gap };
-                    let k = motion::reveal(ui.ctx, "home-options");
+                    960.
+                },
+                |ui| {
+                    ui.spacing = gap;
+                    header(ui, app, ink);
+                    if empty {
+                        app.resize_id = None;
+                        first_home(ui, app, height - 76. - gap);
+                        return;
+                    }
+                    let width = ui.available_width();
+                    let stacked = width < if home.options { 780. } else { 640. };
+                    let total = (height - 76. - gap).clamp(405., 838.);
+                    let left = if stacked {
+                        width
+                    } else if home.options {
+                        (width * 0.49).clamp(390., 636.)
+                    } else {
+                        (width * 0.34).clamp(320., 460.)
+                    };
+                    // The current-server card is only meaningful once a
+                    // subscription exists; without one the hero uses its space.
+                    let has_current = app.state.active_subscription().is_some();
+                    let footer = if !has_current {
+                        0.
+                    } else if stacked {
+                        94.
+                    } else {
+                        (total * 0.24).clamp(110., 166.)
+                    };
+                    let top = if stacked {
+                        (height * 0.47).clamp(246., 320.)
+                    } else if has_current {
+                        total - footer - gap
+                    } else {
+                        total
+                    };
+                    let main = ui.allocate(vec2(
+                        width,
+                        top + if has_current { gap + footer } else { 0. },
+                    ));
+                    let x = main.min.x;
+                    let y = main.min.y;
+                    let controls = if home.options {
+                        ((left - gap) * 0.46).clamp(174., 270.)
+                    } else {
+                        0.
+                    };
+                    let pw = if home.options {
+                        left - controls - gap
+                    } else {
+                        left
+                    };
+                    let px = if home.power_right { x + left - pw } else { x };
+                    let power_area = Rect::from_min_size(vec2(px, y), vec2(pw, top));
+                    let k = motion::reveal(ui.ctx, "home-power");
                     motion::with_fade(ui, k, |ui| {
-                        connection_options(
-                            ui,
-                            Rect::from_min_size(vec2(cx, y), vec2(controls, top))
-                                .translate(vec2(0.0, motion::rise(k))),
-                            app,
-                        );
-                    });
-                }
-                if has_current {
-                    let k = motion::reveal(ui.ctx, "home-current");
-                    motion::with_fade(ui, k, |ui| {
-                        current(
-                            ui,
-                            Rect::from_min_size(vec2(x, y + top + gap), vec2(left, footer))
-                                .translate(vec2(0.0, motion::rise(k))),
-                            app,
-                        );
-                    });
-                }
-                let list = if stacked {
-                    ui.allocate(vec2(width, (height - 100.).max(366.)))
-                } else {
-                    Rect::from_min_size(vec2(x + left + gap, y), vec2(width - left - gap, total))
-                };
-                let k = motion::reveal(ui.ctx, "home-list");
-                let shown = list.translate(vec2(0.0, motion::rise(k)));
-                motion::with_fade(ui, k, |ui| {
-                    ui.in_rect("subscriptions", shown, |ui| {
-                        if home.cards || app.state.subscriptions.is_empty() {
-                            ScrollArea::new()
-                                .id("cards")
-                                .height(shown.height())
-                                .show(ui, |ui| subscriptions(ui, app, ink));
+                        let shift = vec2(0., motion::rise(k));
+                        let scene = if home.options && home.style == 5 {
+                            Rect::from_min_size(main.min, vec2(left, top))
                         } else {
-                            expanded(ui, shown, app);
-                        }
+                            power_area
+                        };
+                        connection_panel(
+                            ui,
+                            power_area.translate(shift),
+                            scene.translate(shift),
+                            app,
+                        );
                     });
-                });
-                if let Some(message) = app.runner.last_error() {
-                    ui.styled_text(
-                        message,
-                        TextStyle::new(13.5).weight(Weight::Medium).wrap(width),
-                        blocks::danger(!ink.on_light),
-                    );
-                }
-            });
+                    if home.options {
+                        let cx = if home.power_right { x } else { x + pw + gap };
+                        let k = motion::reveal(ui.ctx, "home-options");
+                        motion::with_fade(ui, k, |ui| {
+                            connection_options(
+                                ui,
+                                Rect::from_min_size(vec2(cx, y), vec2(controls, top))
+                                    .translate(vec2(0.0, motion::rise(k))),
+                                app,
+                            );
+                        });
+                    }
+                    if has_current {
+                        let k = motion::reveal(ui.ctx, "home-current");
+                        motion::with_fade(ui, k, |ui| {
+                            current(
+                                ui,
+                                Rect::from_min_size(vec2(x, y + top + gap), vec2(left, footer))
+                                    .translate(vec2(0.0, motion::rise(k))),
+                                app,
+                            );
+                        });
+                    }
+                    let list = if stacked {
+                        ui.allocate(vec2(width, (height - 100.).max(366.)))
+                    } else {
+                        Rect::from_min_size(
+                            vec2(x + left + gap, y),
+                            vec2(width - left - gap, total),
+                        )
+                    };
+                    let k = motion::reveal(ui.ctx, "home-list");
+                    let shown = list.translate(vec2(0.0, motion::rise(k)));
+                    motion::with_fade(ui, k, |ui| {
+                        ui.in_rect("subscriptions", shown, |ui| {
+                            if home.cards {
+                                ScrollArea::new()
+                                    .id("cards")
+                                    .height(shown.height())
+                                    .show(ui, |ui| subscriptions(ui, app, ink));
+                            } else {
+                                expanded(ui, shown, app);
+                            }
+                        });
+                    });
+                    if let Some(message) = app.runner.last_error() {
+                        ui.styled_text(
+                            message,
+                            TextStyle::new(13.5).weight(Weight::Medium).wrap(width),
+                            blocks::danger(!ink.on_light),
+                        );
+                    }
+                },
+            );
         });
     let offset = scroll_offset(ui, "home-scroll").y;
     app.note_scroll(ui, offset);
@@ -156,14 +186,16 @@ fn header(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
     let shown = area.translate(vec2(0.0, motion::rise(k)));
     let title = ui.layout_text(
         tr("Главная", "Home"),
-        &TextStyle::new(ui.ctx.theme.title_size).weight(Weight::Bold),
+        &crate::widgets::display_style(ui.ctx.theme.title_size),
+    );
+    let at = vec2(shown.min.x, shown.center().y - title.size.y * 0.5);
+    crate::surprises::observe(
+        ui,
+        crate::surprises::Spot::Masthead,
+        Rect::from_min_size(at, title.size),
     );
     motion::with_fade(ui, k, |ui| {
-        ui.painter().text(
-            vec2(shown.min.x, shown.center().y - title.size.y * 0.5),
-            &title,
-            ink.primary,
-        );
+        ui.painter().glass_text(at, &title, ink.primary);
     });
     let add = if app.is_pro() {
         tr("Добавить подписку", "Add subscription")
@@ -174,10 +206,11 @@ fn header(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
         ui.in_rect("header", shown.shrink2(vec2(0., 5.)), |ui| {
             ui.horizontal_right(|ui| {
                 ui.spacing = 9.;
-                if ui
-                    .add(GlassButton::new(add).icon(Icon::Plus).prominent())
-                    .on_hover_text(ui, "Ctrl+N")
-                    .clicked()
+                if !app.state.subscriptions.is_empty()
+                    && ui
+                        .add(GlassButton::new(add).icon(Icon::Plus).prominent())
+                        .on_hover_text(ui, "Ctrl+N")
+                        .clicked()
                 {
                     app.open_add();
                 }
@@ -201,8 +234,8 @@ fn header(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
 /// A single, stable hit target. Its lens and reflection may move independently
 /// without changing pointer capture or the keyboard focus rectangle.
 fn power(ui: &mut Ui, area: Rect, app: &Mecta, ready: bool, busy: bool, live: bool) -> bool {
-    use std::f32::consts::TAU;
     let id = ui.make_id("power");
+    crate::surprises::observe(ui, crate::surprises::Spot::Dial, area);
     let r = ui.interact(id, area, Sense::Click);
     let enabled = !busy || app.state.enabled;
     if let Some(node) = ui.access(id, if ready { Role::Switch } else { Role::Button }, area) {
@@ -224,127 +257,196 @@ fn power(ui: &mut Ui, area: Rect, app: &Mecta, ready: bool, busy: bool, live: bo
     if r.hovered && enabled {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
     }
-    let fx = &app.state.prefs.effects;
-    let press = ui
-        .ctx
-        .animate_bool(id.with("press"), r.held && enabled, fx.spring());
-    let hover = ui
-        .ctx
-        .animate_bool(id.with("hover"), r.hovered && enabled, Tuning::SNAP);
+    let touch = crate::scene::Touch::sample(ui, &r, enabled, &app.state.prefs.effects);
     let active = ui
         .ctx
         .animate_bool(id.with("live"), live, Tuning::SMOOTH)
-        .clamp(0.0, 1.0);
-    let center = area.center();
-    let radius = area.width() * 0.5;
-    // The spring swells the button when pressed and settles with a soft bounce;
-    // reduced motion snaps straight to the held size.
-    let k = 1.0 - 0.09 * press + 0.035 * hover;
-    let size = radius * k;
-    let button = Rect::from_center_size(center, Vec2::splat(size * 2.0));
-    let color = ui
-        .ctx
-        .theme
-        .fill(ui.ctx.theme.accent.lerp(Color::hex(0x04ac84), active));
-    let mut mat = ui.ctx.theme.regular;
-    mat.tint = Some(color.alpha(0.52 + active * 0.18));
-    mat.magnify = 1.09 + 0.06 * hover;
-    mat.depth = 15.0;
-    mat.shadow *= 1.3;
-    let mut glass = Glass::new(button, Corner::Capsule, mat);
-    ui.ctx.prepare_glass(id.with("lens"), &mut glass, false);
-    let light = r.pointer.unwrap_or(center);
-    glass.glow = Some((
-        light,
-        ((hover * 0.38 + press * 0.48) * fx.highlights).clamp(0.0, 1.0),
-    ));
-    let angle = if busy && !ui.ctx.theme.reduce_motion {
-        ui.ctx.request_repaint();
-        (ui.ctx.time as f32 * 4.4) % TAU
+        .clamp(0., 1.);
+    let symbol = if ready || busy {
+        None
+    } else if app.state.active.is_some() {
+        Some(Icon::Download)
     } else {
-        -TAU * 0.25
+        Some(Icon::Plus)
     };
-    let home = app.state.prefs.home;
-    let ink = if home.style == 4 && home.clear_lens {
+    let ink = if app.state.prefs.home.style == 4 {
         app.bg_ink().primary
     } else {
         Color::WHITE
     };
-    let mut p = ui.painter();
-    if !home.clear_lens {
-        p.fill(button.expand(10.0), Corner::Capsule, Color::black(0.15));
-        p.stroke(
-            button.expand(10.0),
-            Corner::Capsule,
-            1.0,
-            Color::white(0.48),
-        );
-        p.stroke(
-            button.expand(17.0),
-            Corner::Capsule,
-            1.0,
-            Color::white(0.23 + hover * 0.14),
-        );
-        p.glass(&glass);
-        p.gradient(
-            button,
-            Corner::Capsule,
-            Color::white(0.16),
-            Color::black(0.24),
-            vec2(0.18, 1.0),
-        );
-        p.stroke(button.shrink(1.0), Corner::Capsule, 1.2, Color::white(0.55));
-    } else {
-        p.stroke(button, Corner::Capsule, 2., ink.fade(0.65 + 0.32 * hover));
-        if live {
-            p.stroke(button.expand(7.), Corner::Capsule, 2., Color::hex(0x36dca8));
-        }
+    Dial {
+        area,
+        id,
+        touch,
+        active,
+        symbol,
+        ink,
+        busy,
     }
-    if busy {
-        p.arc(
-            center,
-            size + 10.0,
-            3.2,
-            angle,
-            4.4,
-            Color::white(0.02),
-            ink,
-        );
-    }
-    let glyph = size * 0.42;
-    if ready || busy {
-        p.arc(
-            center + vec2(0.0, 1.5),
-            glyph,
-            size * 0.085,
-            -0.155 * TAU,
-            0.81 * TAU,
-            ink,
-            ink,
-        );
-        p.line(
-            center - vec2(0.0, glyph * 1.16),
-            center + vec2(0.0, 0.5),
-            size * 0.085,
-            ink,
-        );
-    } else {
-        p.icon(
-            center,
-            glyph * 2.8,
-            if app.state.active.is_some() {
-                Icon::Download
-            } else {
-                Icon::Plus
-            },
-            ink,
-        );
-    }
-    ui.focus_ring(id, button.expand(6.0), Corner::Capsule);
+    .draw(ui, &app.state.prefs.home, &app.state.prefs.effects);
+    ui.focus_ring(id, area.expand(5.), Corner::Capsule);
     enabled && r.clicked()
 }
 
-fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
+/// The customization preview uses the same drawing path as Home. It has no
+/// connection action and cannot change the active server.
+pub(crate) struct Dial {
+    pub id: Id,
+    pub area: Rect,
+    pub touch: crate::scene::Touch,
+    pub active: f32,
+    pub symbol: Option<Icon>,
+    pub ink: Color,
+    pub busy: bool,
+}
+
+impl Dial {
+    pub fn draw(self, ui: &mut Ui, home: &crate::customize::HomePrefs, fx: &crate::state::Effects) {
+        use std::f32::consts::TAU;
+        let Self {
+            id,
+            area,
+            touch,
+            active,
+            symbol,
+            ink,
+            busy,
+        } = self;
+        let radius = area.width() * 0.5;
+        let center = area.center() + touch.tilt * (radius * 0.047);
+        let size = radius * touch.scale();
+        let button = Rect::from_center_size(center, Vec2::splat(size * 2.));
+        let color = ui
+            .ctx
+            .theme
+            .fill(ui.ctx.theme.accent.lerp(Color::hex(0x10ce9f), active));
+        let rim = if active > 0. {
+            ink.lerp(Color::hex(0x62ffcf), active)
+        } else {
+            ink
+        };
+        let angle = if busy && !ui.ctx.theme.reduce_motion {
+            ui.ctx
+                .request_repaint_after(std::time::Duration::from_millis(16));
+            (ui.ctx.motion.time as f32 * 4.4) % TAU
+        } else {
+            -TAU * 0.25
+        };
+        let ring = size * 1.16;
+        let mut p = ui.painter();
+        if !home.clear_lens {
+            p.fill(
+                button.expand(size * 0.10),
+                Corner::Capsule,
+                Color::black(0.13),
+            );
+        }
+        if home.ring != 2 && !busy {
+            let outer = Rect::from_center_size(center, Vec2::splat(ring * 2.));
+            if home.ring == 1 {
+                // Hour marks leave a brighter arc around the upper shoulder.
+                for i in 0..36 {
+                    let a = i as f32 * TAU / 36.;
+                    let v = vec2(a.sin(), -a.cos());
+                    let major = i % 3 == 0;
+                    let len = if major { size * 0.10 } else { size * 0.044 };
+                    p.line(
+                        center + v * ring,
+                        center + v * (ring + len),
+                        if major { 1.8 } else { 1. },
+                        rim.fade(if major { 0.78 } else { 0.40 }),
+                    );
+                }
+            } else {
+                p.stroke(
+                    outer,
+                    Corner::Capsule,
+                    1.,
+                    rim.fade(0.27 + touch.hover * 0.17),
+                );
+                let start = 0.74 * TAU + touch.tilt.x * 0.74;
+                for origin in [start, start + TAU * 0.5] {
+                    p.arc(
+                        center,
+                        ring,
+                        1.65,
+                        origin - 1.08,
+                        1.08,
+                        rim.fade(0.),
+                        rim.fade(0.88),
+                    );
+                    p.arc(
+                        center,
+                        ring,
+                        1.65,
+                        origin,
+                        0.44,
+                        rim.fade(0.88),
+                        rim.fade(0.),
+                    );
+                }
+            }
+        }
+        if touch.pulse < 1. && fx.quality != 3 {
+            let extent = size * (1.02 + 0.32 * (1. - (1. - touch.pulse).powi(3)));
+            p.stroke(
+                Rect::from_center_size(center, Vec2::splat(extent * 2.)),
+                Corner::Capsule,
+                2.,
+                rim.fade(0.76 * (1. - touch.pulse).powi(2)),
+            );
+        }
+        if !home.clear_lens {
+            crate::scene::lens(
+                ui,
+                id,
+                button,
+                color.alpha(0.27 + active * 0.34),
+                &touch,
+                fx,
+            );
+        } else {
+            p.stroke(
+                button,
+                Corner::Capsule,
+                2.,
+                ink.fade(0.65 + 0.32 * touch.hover),
+            );
+        }
+        let mut p = ui.painter();
+        if busy {
+            p.arc(center, ring, 3.2, angle, 4.4, ink.fade(0.02), ink);
+        } else if active > 0.01 {
+            p.stroke(
+                button.expand(size * 0.076),
+                Corner::Capsule,
+                2.4,
+                Color::hex(0x61ffc5).alpha(active),
+            );
+        }
+        let glyph = size * 0.408;
+        let at = center - touch.tilt * (radius * 0.042);
+        if let Some(icon) = symbol {
+            p.icon(at, glyph * 2.58, icon, ink);
+        } else {
+            // The ring closes a little when the connection is on.
+            let sweep = (0.80 + 0.047 * active) * TAU;
+            let width = (size * 0.087).max(2.);
+            p.arc(
+                at + vec2(0., size * 0.032),
+                glyph,
+                width,
+                0.25 * TAU - sweep * 0.5,
+                sweep,
+                ink,
+                ink,
+            );
+            p.line(at - vec2(0., glyph * 1.07), at + vec2(0., 0.5), width, ink);
+        }
+    }
+}
+
+fn connection_panel(ui: &mut Ui, hero: Rect, canvas: Rect, app: &mut Mecta) {
     let fx = &app.state.prefs.effects;
     let home = app.state.prefs.home;
     let rad = fx.radius;
@@ -367,6 +469,8 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
         tr("Загрузка…", "Loading…")
     } else if error {
         tr("Ошибка", "Error")
+    } else if active.is_none() {
+        tr("Новый профиль", "New profile")
     } else if !ready {
         tr("Нет серверов", "No servers")
     } else {
@@ -381,7 +485,7 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
     } else if active.is_some() {
         tr("Обновить", "Refresh")
     } else {
-        tr("Добавить VPN", "Add VPN")
+        tr("Открыть редактор", "Open editor")
     };
     let ink = if home.style == 4 {
         app.bg_ink().primary
@@ -409,8 +513,17 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
         }),
         _ => None,
     };
+    let pose = if home.style == 5 && hero.intersects(&ui.clip) {
+        crate::scene::Pose::sample(ui.ctx, Id::new("hero-pose"), hero, fx)
+    } else {
+        Default::default()
+    };
     let compact = hero.height() < 310.;
-    let y = if compact { 26. } else { hero.height() * 0.115 };
+    let y = if compact {
+        31.
+    } else {
+        (hero.height() * 0.104).max(41.)
+    };
     let state = fit_text(
         ui,
         status,
@@ -423,6 +536,7 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
         &TextStyle::new(if compact { 17. } else { 20. }).weight(Weight::Bold),
         hero.width() - 18.,
     );
+    let show_timer = home.timer && (starting || live);
     let elapsed = app
         .running_since
         .filter(|_| live)
@@ -434,8 +548,8 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
         elapsed / 60 % 60,
         elapsed % 60
     );
-    let timer = ui.layout_text(&time, &TextStyle::new(14.).weight(Weight::Medium));
-    let caption = hero.max.y - y - if home.timer { 11. } else { 0. };
+    let timer = ui.layout_text(&time, &TextStyle::new(14.).mono().weight(Weight::Medium));
+    let caption = hero.max.y - y - if show_timer { 11. } else { 0. };
     let center = vec2(hero.center().x, (hero.min.y + y + caption) * 0.5);
     let diameter = home
         .power_size
@@ -451,13 +565,22 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
         if home.style != 4 {
             if fx.shadows > 0. {
                 p.shadow(
-                    hero.translate(vec2(0., 6.)),
+                    canvas.translate(vec2(0., 6.)),
                     rad,
                     20.,
                     Color::black(fx.shadows * 0.22),
                 );
             }
-            if let Some((id, uv)) = image {
+            if home.style == 5 {
+                p.ribbon(
+                    canvas,
+                    rad,
+                    crate::scene::inks(accent_fill),
+                    pose.phase,
+                    0.43,
+                    pose.offset,
+                );
+            } else if let Some((id, uv)) = image {
                 p.image(hero, rad, id, uv, Color::WHITE);
                 if home.style >= 2 {
                     p.fill(hero, rad, Color::black(0.43));
@@ -471,9 +594,35 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
                     vec2(0.5, 1.),
                 );
             }
-            p.stroke(hero.shrink(0.5), rad, 1., Color::white(0.22));
+            if canvas != hero {
+                let d = if home.power_right { -1. } else { 1. };
+                p.gradient(
+                    canvas,
+                    rad,
+                    Color::black(0.),
+                    Color::hex(0x040a18).alpha(0.83),
+                    vec2(d, 0.),
+                );
+            }
+            p.stroke(canvas.shrink(0.5), rad, 1., Color::white(0.16));
         }
         let sx = hero.center().x - state.size.x * 0.5 + 8.;
+        let chip = Rect::from_center_size(
+            vec2(hero.center().x, hero.min.y + y),
+            vec2(state.size.x + 43., if compact { 28. } else { 32. }),
+        );
+        let light = home.style == 4 && ink.luma() < 0.45;
+        if home.style != 5 {
+            p.fill(
+                chip,
+                Corner::Capsule,
+                if light {
+                    Color::white(0.46)
+                } else {
+                    Color::black(0.24)
+                },
+            );
+        }
         p.fill(
             Rect::from_center_size(vec2(sx - 13., hero.min.y + y), Vec2::splat(8.)),
             Corner::Capsule,
@@ -485,7 +634,7 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
             &label,
             ink,
         );
-        if home.timer {
+        if show_timer {
             p.text(
                 vec2(
                     center.x - timer.size.x * 0.5,
@@ -519,22 +668,27 @@ fn connection_panel(ui: &mut Ui, hero: Rect, app: &mut Mecta) {
 
 fn connection_options(ui: &mut Ui, area: Rect, app: &mut Mecta) {
     let fx = &app.state.prefs.effects;
-    let surface = ui.glass(
-        ui.make_id("options"),
-        area,
-        fx.radius,
-        ui.ctx.theme.thick,
-        false,
-    );
+    let joined = app.state.prefs.home.style == 5;
+    let surface = if joined {
+        Surface::Content { dark: true }
+    } else {
+        ui.content_surface(area, fx.radius)
+    };
     let fg = surface.text_color();
     let secondary = surface.secondary_color();
     let accent = ui.ctx.theme.accent;
     let accent_fill = ui.ctx.theme.fill(accent);
     let mut mode = app.state.connection.mode.index();
     let mut engine = app.state.connection.engine.index();
-    let inner = area.shrink2(vec2(11., 12.));
+    let inner = area.shrink2(vec2(
+        if joined { 16. } else { 11. },
+        if joined { 18. } else { 12. },
+    ));
     let advanced = app.is_pro() && inner.height() >= 315.;
-    let row = (inner.height() - 58. - if advanced { 46. } else { 0. }) / 5.;
+    let space = ((inner.height() - 240.) / 260.).clamp(0., 1.);
+    let title_h = 24. + space * 14.;
+    let gap = 8. + space * 17.;
+    let row = (inner.height() - 2. * title_h - gap - if advanced { 36. + gap } else { 0. }) / 5.;
     let mut y = inner.min.y;
     for (group, (title, choices, value, icons)) in [
         (
@@ -555,16 +709,74 @@ fn connection_options(ui: &mut Ui, area: Rect, app: &mut Mecta) {
     {
         let heading = ui.layout_text(title, &TextStyle::new(13.).weight(Weight::Semibold));
         ui.painter().text(
-            vec2(inner.min.x + 9., y + 11. - heading.size.y * 0.5),
+            vec2(inner.min.x + 11., y + title_h * 0.41 - heading.size.y * 0.5),
             &heading,
             secondary,
         );
-        y += 25.;
+        y += title_h;
+        let plate = Rect::from_min_size(
+            vec2(inner.min.x, y),
+            vec2(inner.width(), row * choices.len() as f32),
+        );
+        let current = ui
+            .ctx
+            .animate(
+                ui.make_id(("selected-slide", group)),
+                *value as f32,
+                fx.spring(),
+            )
+            .clamp(-0.04, choices.len() as f32 - 0.96);
+        let slider = Rect::from_min_size(
+            plate.min + vec2(3.5, current * row + 3.5),
+            vec2(inner.width() - 7., row - 7.),
+        );
+        let radius = (slider.height() * 0.40).min(15.);
+        let glint = fx.highlights;
+        let dark = surface.darkness() > 0.5;
+        let mut p = ui.painter();
+        if !joined {
+            p.fill(
+                plate,
+                radius + 4.,
+                if dark {
+                    Color::black(0.13)
+                } else {
+                    Color::black(0.045)
+                },
+            );
+        }
+
+        p.shadow(
+            slider.translate(vec2(0., 2.)),
+            radius,
+            7.,
+            Color::black(0.16 * fx.shadows),
+        );
+        p.fill(
+            slider,
+            radius,
+            if joined {
+                Color::white(0.105)
+            } else {
+                accent_fill.alpha(if dark { 0.30 } else { 0.19 })
+            },
+        );
+        p.gradient(
+            slider,
+            radius,
+            Color::white(if dark { 0.10 } else { 0.44 }),
+            Color::white(0.025),
+            vec2(0.24, 0.95),
+        );
+        p.stroke(slider, radius, 1., Color::white(0.18 * glint));
         for (index, label) in choices.iter().enumerate() {
-            let r = Rect::from_min_size(vec2(inner.min.x, y + 2.), vec2(inner.width(), row - 4.));
+            let r = Rect::from_min_size(
+                vec2(inner.min.x + 3.5, y + 3.5),
+                vec2(inner.width() - 7., row - 7.),
+            );
             let id = ui.make_id(("connection-option", group, index));
             let selected = *value == index;
-            let response = ui.interact(id, r, Sense::Click);
+            let response = ui.interact(id, r.expand(2.), Sense::Click);
             ui.ctx.focusable(id);
             if let Some(node) = ui.access(id, Role::Tab, r) {
                 node.label(*label).selected(selected);
@@ -572,12 +784,14 @@ fn connection_options(ui: &mut Ui, area: Rect, app: &mut Mecta) {
             if response.hovered {
                 ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
             }
-            let amount = ui
-                .ctx
-                .animate_bool(id.with("selection"), selected, fx.spring())
-                .clamp(0., 1.);
-            let narrow = r.width() < 164.;
-            let left = if narrow { 9. } else { 37. };
+            let over = ui.ctx.animate_bool(
+                id.with("hover"),
+                response.hovered || response.held,
+                Tuning::SNAP,
+            );
+            let amount = (1. - (current - index as f32).abs()).clamp(0., 1.);
+            let narrow = r.width() < 154.;
+            let left = if narrow { 11. } else { 38. };
             let name = fit_text(
                 ui,
                 label,
@@ -585,32 +799,26 @@ fn connection_options(ui: &mut Ui, area: Rect, app: &mut Mecta) {
                     .weight(Weight::Semibold),
                 r.width() - left - 27.,
             );
-            let radius = (fx.radius * 0.58).min(r.height() * 0.5);
             let mut p = ui.painter();
-            p.fill(
-                r,
-                radius,
-                fg.fade(if response.hovered { 0.10 } else { 0.038 }),
-            );
-            if amount > 0. {
-                p.fill(r, radius, accent_fill.alpha(amount * 0.24));
-                p.stroke(r.shrink(0.5), radius, 1., accent.alpha(amount * 0.65));
+            if over > 0. {
+                p.fill(r, radius, fg.fade(0.075 * over));
             }
             if !narrow {
                 p.icon(
-                    vec2(r.min.x + 19., r.center().y),
-                    17.,
+                    vec2(r.min.x + 21., r.center().y),
+                    18.,
                     icons[index],
-                    if selected { fg } else { secondary },
+                    secondary.lerp(fg, amount),
                 );
             }
-            if selected {
-                p.icon(vec2(r.max.x - 16., r.center().y), 15., Icon::Check, fg);
+            if amount > 0. {
+                let mark = vec2(r.max.x - 17., r.center().y);
+                p.icon(mark, 15., Icon::Check, fg.fade(amount));
             }
             p.text(
                 vec2(r.min.x + left, r.center().y - name.size.y * 0.5),
                 &name,
-                fg.fade(if selected { 1. } else { 0.84 }),
+                fg.fade(0.78 + 0.22 * amount),
             );
             ui.focus_ring(id, r, radius);
             if response.clicked() {
@@ -618,7 +826,7 @@ fn connection_options(ui: &mut Ui, area: Rect, app: &mut Mecta) {
             }
             y += row;
         }
-        y += 8.;
+        y += gap;
     }
     if advanced {
         let r = Rect::from_min_size(
@@ -636,6 +844,7 @@ fn connection_options(ui: &mut Ui, area: Rect, app: &mut Mecta) {
         if more.clicked() {
             app.settings_section = 3;
             app.tab = 1;
+            motion::reset(ui.ctx);
             rust_glass::widgets::scroll::set_scroll_offset(ui, "settings-scroll", Vec2::ZERO);
             ui.ctx.request_relayout();
         }
@@ -678,60 +887,104 @@ fn current(ui: &mut Ui, area: Rect, app: &mut Mecta) {
         ui.ctx.theme.thick,
         false,
     );
-    let inner = area.shrink2(vec2(17., 12.));
+    let compact = area.height() < 130.;
+    let inner = area.shrink2(vec2(
+        if compact { 14. } else { 18. },
+        if compact { 12. } else { 15. },
+    ));
+    let fg = surface.text_color();
+    let secondary = surface.secondary_color();
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("hover"), card.hovered, Tuning::SNAP)
+        .clamp(0., 1.);
+    let accent = ui.ctx.theme.fill(ui.ctx.theme.accent);
+    let flag = server
+        .filter(|_| prefs.home.flags)
+        .and_then(|s| crate::widgets::country_code_prefix(&s.name));
+    let image = if compact { 41. } else { 50. };
+    let has_ping = fx.quick_ping && server.is_some_and(|s| s.is_valid());
+    let x = inner.min.x + image + 14.;
+    let w = inner.max.x - x - if compact && has_ping { 142. } else { 26. };
     let name = fit_text(
         ui,
         &title,
-        &TextStyle::new(if area.height() > 135. { 23. } else { 17. }).weight(Weight::Bold),
-        inner.width(),
+        &TextStyle::new(if compact { 17. } else { 22. }).weight(Weight::Bold),
+        w,
     );
     let info = if let (Some(s), Some(sub)) = (server, sub) {
         let mut info = sub.name.clone();
         if prefs.home.protocol {
-            info.push_str(&format!("  ·  {}", s.kind.label()));
+            info.push_str("  ·  ");
+            info.push_str(s.kind.label());
         }
         if fx.show_details {
-            info.push_str(&format!("  ·  {}", s.address()));
+            info.push_str("  ·  ");
+            info.push_str(&s.address());
         }
         info
-    } else if let Some(sub) = sub {
-        if sub.servers.is_empty() {
-            tr(
-                "Серверы не загружены — нажмите «Обновить»",
-                "Servers not loaded — press “Refresh”",
-            )
-            .to_owned()
-        } else if i18n::is_english() {
-            format!("Servers: {}", sub.servers.len())
-        } else {
-            format!("Серверов: {}", sub.servers.len())
-        }
-    } else {
+    } else if sub.is_some_and(|sub| sub.servers.is_empty()) {
         tr(
-            "Добавьте ссылку на подписку или конфигурацию",
-            "Add a subscription or configuration link",
+            "Нажмите «Обновить», чтобы загрузить серверы",
+            "Press Refresh to load servers",
         )
         .to_owned()
+    } else {
+        tr("Нажмите, чтобы выбрать сервер", "Click to choose a server").to_owned()
     };
-    let detail = fit_text(ui, &info, &TextStyle::new(13.), inner.width());
-    let fg = surface.text_color();
-    let secondary = surface.secondary_color();
-    let compact = area.height() < 105.;
-    let top = inner.min.y + if area.height() > 155. { 6. } else { 0. };
-    if card.hovered {
-        ui.painter()
-            .stroke(area.shrink(0.75), fx.radius, 1.0, fg.alpha(0.24));
-    }
-    let mut p = ui.painter();
-    p.text(vec2(inner.min.x, top), &name, fg);
-    if !compact {
-        p.text(
-            vec2(inner.min.x, top + name.size.y + 3.),
-            &detail,
-            secondary,
+    let detail = fit_text(ui, &info, &TextStyle::new(13.), w);
+    let center = if compact {
+        area.center().y
+    } else {
+        inner.min.y + (inner.height() - 42.) * 0.5
+    };
+    let tile = Rect::from_center_size(vec2(inner.min.x + image * 0.5, center), Vec2::splat(image));
+    let tile_rad = image * 0.34;
+    let hint = if !compact && area.height() > 149. {
+        Some(ui.layout_text(
+            tr("Текущий сервер", "Current server"),
+            &TextStyle::new(12.5).weight(Weight::Semibold),
+        ))
+    } else {
+        None
+    };
+    let title_y = center - (name.size.y + detail.size.y + 3.) * 0.5
+        + hint.as_ref().map_or(0., |h| (h.size.y + 3.) * 0.5);
+    {
+        let mut p = ui.painter();
+        if hover > 0. {
+            p.stroke(area.shrink(0.75), fx.radius, 1.3, fg.fade(0.26 * hover));
+        }
+        p.gradient(
+            tile,
+            tile_rad,
+            fg.fade(0.15 + hover * 0.08),
+            accent.alpha(0.12),
+            vec2(0.14, 0.93),
+        );
+        p.stroke(tile, tile_rad, 1., fg.fade(0.13));
+        if let Some(code) = flag.as_deref() {
+            crate::widgets::draw_server_flag(
+                &mut p,
+                code,
+                Rect::from_center_size(tile.center(), vec2(image * 0.63, image * 0.45)),
+            );
+        } else {
+            p.icon(tile.center(), image * 0.53, Icon::Layers, fg);
+        }
+        if let Some(hint) = hint {
+            p.text(vec2(x, title_y - hint.size.y - 3.), &hint, secondary);
+        }
+        p.text(vec2(x, title_y), &name, fg);
+        p.text(vec2(x, title_y + name.size.y + 3.), &detail, secondary);
+        p.icon(
+            vec2(inner.max.x - 9. + hover * 2., center),
+            19.,
+            Icon::ChevronRight,
+            fg.fade(0.68 + 0.32 * hover),
         );
     }
-    if area.height() > 155. {
+    if !compact {
         let prompt = cfg!(target_os = "linux")
             && app.state.enabled
             && app.state.connection.mode.uses_tun()
@@ -751,19 +1004,30 @@ fn current(ui: &mut Ui, area: Rect, app: &mut Mecta) {
         } else {
             config::proxy_hint(&app.state.connection)
         };
-        let line = fit_text(ui, &text, &TextStyle::new(12.5), inner.width());
-        let y = top + name.size.y + detail.size.y + 13.;
-        ui.painter().text(vec2(inner.min.x, y), &line, secondary);
-    }
-    if !compact {
-        ui.painter().icon(
-            vec2(inner.min.x + 8., inner.max.y - 16.),
-            16.,
-            Icon::ChevronsUpDown,
-            secondary.fade(0.65),
+        let line = fit_text(
+            ui,
+            &text,
+            &TextStyle::new(12.5),
+            inner.width() - if has_ping { 111. } else { 0. },
+        );
+        let mut p = ui.painter();
+        p.line(
+            vec2(inner.min.x, inner.max.y - 41.),
+            vec2(inner.max.x, inner.max.y - 41.),
+            1.,
+            fg.fade(0.105),
+        );
+        p.text(
+            vec2(inner.min.x, inner.max.y - 16. - line.size.y * 0.5),
+            &line,
+            secondary,
         );
     }
-    let r = Rect::from_min_size(vec2(inner.min.x, inner.max.y - 36.), vec2(178., 36.));
+    let ping_pos = if compact {
+        vec2(inner.max.x - 128., center - 18.)
+    } else {
+        vec2(inner.max.x - 100., inner.max.y - 34.)
+    };
     if fx.quick_ping
         && let Some(sub) = sub
         && let Some(j) = sub.selected_index()
@@ -774,7 +1038,7 @@ fn current(ui: &mut Ui, area: Rect, app: &mut Mecta) {
         let reading = app.timings.get(key);
         let ping = crate::latency::label(ui.ctx, ("quick", key), reading, fx.spring());
         let label = ping.text.clone();
-        let region = Rect::from_min_size(vec2(inner.max.x - 100., r.min.y), vec2(100., 36.));
+        let region = Rect::from_min_size(ping_pos, vec2(100., 36.));
         let check = ui.in_rect("quick-ping", region, |ui| {
             ui.surface = surface;
             ui.enabled = reading != Some(Reading::Pending);
@@ -810,13 +1074,7 @@ fn current(ui: &mut Ui, area: Rect, app: &mut Mecta) {
 fn expanded(ui: &mut Ui, area: Rect, app: &mut Mecta) {
     let prefs = &app.state.prefs;
     let home = prefs.home;
-    let surface = ui.glass(
-        ui.make_id("catalog"),
-        area,
-        prefs.effects.radius,
-        ui.ctx.theme.thick,
-        false,
-    );
+    let surface = ui.content_surface(area, prefs.effects.radius);
     ui.surface = surface;
     let fg = surface.text_color();
     let inner = area.shrink2(vec2(12., 13.));
@@ -836,10 +1094,10 @@ fn expanded(ui: &mut Ui, area: Rect, app: &mut Mecta) {
         origin + vec2(title.size.x + 22., 0.),
         vec2(count.size.x + 16., 23.),
     );
+    crate::surprises::observe(ui, crate::surprises::Spot::Counter, badge);
     let mut p = ui.painter();
-    p.text(origin - vec2(0., title.size.y * 0.5), &title, fg);
-    p.fill(badge, Corner::Capsule, fg.fade(0.1));
-    p.text_centered(badge, &count, fg, 1.);
+    p.glass_text(origin - vec2(0., title.size.y * 0.5), &title, fg);
+    p.text_centered(badge, &count, fg.fade(0.6), 1.);
     let mut action = None;
     if home.actions || progress.is_some() {
         ui.in_rect("batch", inner, |ui| {
@@ -1071,7 +1329,16 @@ fn expanded(ui: &mut Ui, area: Rect, app: &mut Mecta) {
                             .theme
                             .fill(fg.fade(if disclosure.hovered { 0.11 } else { 0.055 }));
                     let mut p = ui.painter();
-                    p.fill(row.shrink2(vec2(0., 1.)), 12., row_fill);
+                    if disclosure.hovered {
+                        p.fill(row.shrink2(vec2(0., 1.)), 12., row_fill);
+                    } else {
+                        p.line(
+                            row.min + vec2(8., 0.),
+                            vec2(row.max.x - 8., row.min.y),
+                            1.,
+                            fg.fade(0.10),
+                        );
+                    }
                     p.icon(
                         vec2(row.min.x + 16., cy),
                         16.,
@@ -1654,6 +1921,7 @@ fn section_header(ui: &mut Ui, count: usize, ink: BackgroundInk) {
         "Нажмите — активировать · Зажмите — изменить размер",
         "Click — activate · Hold — resize",
     );
+    crate::surprises::observe(ui, crate::surprises::Spot::Counter, pill);
     let hint_l = ui.layout_text(hint, &TextStyle::new(12.5));
     let mut p = ui.painter();
     p.text(
@@ -1684,15 +1952,7 @@ fn subscriptions(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
     {
         app.resize_id = None;
     }
-    if subs.is_empty() && !app.is_pro() {
-        quick_add(ui, app);
-        return;
-    }
     section_header(ui, subs.len(), ink);
-    if subs.is_empty() {
-        ui.glass_panel(ui.ctx.theme.thick, |ui| empty_state(ui, app));
-        return;
-    }
     let active = app.state.active;
     let enabled = app.state.enabled;
     let tile_h = if app.state.prefs.effects.compact {
@@ -1805,143 +2065,296 @@ fn subscriptions(ui: &mut Ui, app: &mut Mecta, ink: BackgroundInk) {
 }
 
 /// Empty subscriptions card with a call to action.
-fn empty_state(ui: &mut Ui, app: &mut Mecta) {
-    ui.align = Align::Center;
-    ui.space(10.0);
-    let dark = ui.surface.darkness() > 0.5;
-    let secondary = ui.surface.secondary_color();
-    let text_color = ui.surface.text_color();
-    let disc = ui.allocate(Vec2::splat(78.0));
-    {
-        let mut p = ui.painter();
-        let fill = if dark {
-            Color::white(0.08)
+/// A new profile gets one place to start. On compact windows the form
+/// comes first so the main action never falls below the fold.
+fn first_home(ui: &mut Ui, app: &mut Mecta, height: f32) {
+    let home = app.state.prefs.home;
+    let width = ui.available_width();
+    let stacked = width < 816.;
+    let roomy = height >= 480. && !stacked;
+    let gap = if roomy { 18. } else { 12. };
+    let panel_h = if home.options {
+        if roomy {
+            height.clamp(484., 558.)
         } else {
-            Color::black(0.055)
-        };
-        p.fill(disc, Corner::Capsule, fill);
-        p.stroke(
-            disc,
-            Corner::Capsule,
-            1.0,
-            if dark {
-                Color::white(0.14)
-            } else {
-                Color::black(0.07)
-            },
-        );
-        p.icon(disc.center(), 34.0, Icon::Layers, secondary);
-    }
-    ui.space(2.0);
-    ui.with_max_width(470.0, |ui| {
-        ui.align = Align::Center;
-        ui.spacing = 7.0;
-        ui.styled_text(
-            tr("Пока нет подписок", "No subscriptions yet"),
-            TextStyle::new(18.0).weight(Weight::Semibold),
-            text_color,
-        );
-        ui.styled_text(
-            tr(
-                "Добавьте ссылку на подписку или конфигурацию — она появится в списке, а переключатель подключения станет активным.",
-                "Add a subscription link or configuration — it will appear in the list and the connection switch will become active.",
-            ),
-            TextStyle::new(14.0).align(TextAlign::Center),
-            secondary,
-        );
-        ui.space(5.0);
-        if ui
-            .add(GlassButton::new(tr("Добавить подписку", "Add subscription"))
-                .icon(Icon::Plus)
-                .prominent())
-            .clicked()
-        {
-            app.open_add();
+            396.
         }
-    });
-    ui.space(12.0);
-}
-
-/// The Simple home: a paste-link card when there are no VPNs yet, otherwise
-fn quick_add(ui: &mut Ui, app: &mut Mecta) {
-    ui.glass_panel(ui.ctx.theme.thick, |ui| {
-        ui.spacing = 10.0;
-        let title = ui.layout_text(
-            tr("Вставьте ссылку на VPN", "Paste a VPN link"),
-            &TextStyle::new(20.0).weight(Weight::Bold),
+    } else if roomy {
+        380.
+    } else {
+        260.
+    };
+    let hero_w = if stacked {
+        width
+    } else {
+        (width * 0.39).min(454.)
+    };
+    let hero_h = if stacked { 260. } else { panel_h };
+    let body_w = if stacked { width } else { width - hero_w - gap };
+    if !stacked {
+        ui.space(((height - panel_h) * 0.34).max(0.));
+    }
+    let block = ui.allocate(vec2(
+        width,
+        if stacked {
+            panel_h + gap + hero_h
+        } else {
+            panel_h
+        },
+    ));
+    let hero = Rect::from_min_size(
+        if stacked {
+            vec2(block.min.x, block.min.y + panel_h + gap)
+        } else if home.power_right {
+            vec2(block.max.x - hero_w, block.min.y)
+        } else {
+            block.min
+        },
+        vec2(hero_w, hero_h),
+    );
+    let body = Rect::from_min_size(
+        if stacked || home.power_right {
+            block.min
+        } else {
+            vec2(hero.max.x + gap, block.min.y)
+        },
+        vec2(body_w, panel_h),
+    );
+    let k = motion::reveal(ui.ctx, "start-form");
+    motion::with_fade(ui, k, |ui| {
+        let body = body.translate(vec2(0., motion::rise(k)));
+        let radius = app.state.prefs.effects.radius;
+        let surface = ui.glass(
+            ui.make_id("first-home"),
+            body,
+            radius,
+            ui.ctx.theme.thick,
+            false,
         );
-        let text_color = ui.surface.text_color();
-        let secondary = ui.surface.secondary_color();
-        let title_rect = ui.allocate(title.size);
-        ui.painter().text(title_rect.min, &title, text_color);
-        ui.styled_text(
+        let pad = if roomy { 32. } else { 21. };
+        let inner = body.shrink(pad);
+        let fg = surface.text_color();
+        let secondary = surface.secondary_color();
+        let accent = ui.ctx.theme.fill(ui.ctx.theme.accent);
+        let top = inner.min.y;
+        let pro = app.is_pro();
+        let title = if pro {
+            tr("Первая подписка", "Your first subscription")
+        } else {
+            tr("Вставьте ссылку на VPN", "Paste a VPN link")
+        };
+        let info = if pro {
             tr(
-                "Подойдёт ссылка на подписку или конфигурация VLESS, VMess, Trojan, Shadowsocks или Hysteria2. Название придумать не нужно.",
-                "A subscription link or a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 configuration will work. No name needed.",
-            ),
-            TextStyle::new(13.0),
-            secondary,
+                "Добавьте ссылку на подписку или отдельную конфигурацию. Здесь появится список серверов.",
+                "Add a subscription or a single configuration link. Your servers will appear here.",
+            )
+        } else {
+            tr(
+                "Подойдёт ссылка на подписку или конфигурация VLESS, VMess, Trojan, Shadowsocks или Hysteria2.",
+                "Use a subscription link or a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 configuration.",
+            )
+        };
+        let size = if roomy { 54. } else { 40. };
+        let tile = Rect::from_min_size(inner.min, Vec2::splat(size));
+        let profile = app
+            .state
+            .active_profile()
+            .map(|p| p.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(tr("Мой профиль", "My profile"));
+        let eyebrow = fit_text(
+            ui,
+            profile,
+            &TextStyle::new(13.5).weight(Weight::Semibold),
+            inner.width() - size - 16.,
         );
-        ui.space(4.0);
-        let width = ui.available_width();
-        let btn_w = if width<420.{120.}else{170.};
-        let field_w = (width - btn_w - 10.0).max(110.0);
-        ui.horizontal(|ui| {
-            ui.spacing = 10.0;
-            let url_resp = ui.add(
-                TextEdit::new(&mut app.quick_link)
-                    .password().hint("https://example.com/subscribe")
-                    .icon(Icon::Link)
-                    .width(field_w),
+        let title_y = if roomy {
+            top + size + 20.
+        } else {
+            top + size + 10.
+        };
+        let heading = fit_text(
+            ui,
+            title,
+            &TextStyle::new(if roomy { 26. } else { 21. }).weight(Weight::Bold),
+            inner.width(),
+        );
+        let hint = ui.layout_text(
+            info,
+            &TextStyle::new(if roomy { 15. } else { 13.5 }).wrap(inner.width()),
+        );
+        let hint_y = title_y + heading.size.y + if roomy { 9. } else { 5. };
+        {
+            let mut p = ui.painter();
+            p.gradient(
+                tile,
+                size * 0.34,
+                accent.lerp(Color::WHITE, 0.27),
+                accent,
+                vec2(0.15, 0.85),
             );
-            if url_resp.changed() {
-                app.quick_error = false;
-            }
-            let add = ui.add(
-                GlassButton::new(tr("Добавить", "Add"))
-                    .icon(Icon::Check)
-                    .prominent()
-                    .width(btn_w),
+            p.stroke(tile, size * 0.34, 1., Color::white(0.34));
+            p.icon(
+                tile.center(),
+                size * 0.55,
+                Icon::User,
+                crate::appearance::on_color(accent),
             );
-            if add.clicked() {
-                let url = app.quick_link.trim().to_string();
-                if url.is_empty() {
-                    app.quick_error = true;
-                    ui.ctx.request_relayout();
-                } else {
-                    app.editor = Editor {
-                        url,
-                        ..Default::default()
-                    };
-                    if app.commit_editor(ui.ctx) {
-                        app.quick_link.clear();
-                        app.quick_error = false;
-                    } else {
-                        app.quick_error = true;
-                    }
+            p.text(
+                vec2(tile.max.x + 13., tile.center().y - eyebrow.size.y * 0.5),
+                &eyebrow,
+                fg.fade(0.82),
+            );
+            p.text(vec2(inner.min.x, title_y), &heading, fg);
+            p.text(vec2(inner.min.x, hint_y), &hint, secondary);
+        }
+        let y = hint_y + hint.size.y + if roomy { 24. } else { 16. };
+        let row = Rect::from_min_size(vec2(inner.min.x, y), vec2(inner.width(), 40.));
+        ui.in_rect("first-link", row, |ui| {
+            ui.surface = surface;
+            if pro {
+                if ui
+                    .add(
+                        GlassButton::new(tr("Добавить подписку", "Add subscription"))
+                            .icon(Icon::Plus)
+                            .prominent(),
+                    )
+                    .clicked()
+                {
+                    app.open_add();
                     ui.ctx.request_relayout();
                 }
+            } else {
+                quick_add(ui, app);
             }
         });
-        if app.quick_error {
-            let danger = blocks::danger_color(ui);
-            ui.styled_text(
+        let (note, color) = if app.quick_error && !pro {
+            (
                 tr(
-                    "Вставьте рабочую ссылку, чтобы добавить VPN.",
-                    "Paste a valid link to add a VPN.",
+                    "Проверьте ссылку и попробуйте ещё раз.",
+                    "Check the link and try again.",
                 ),
-                TextStyle::new(12.5).weight(Weight::Medium),
-                danger,
-            );
+                blocks::danger(surface.darkness() > 0.5),
+            )
+        } else if pro {
+            (
+                tr(
+                    "Открыть редактор можно и по Ctrl+N.",
+                    "You can also open the editor with Ctrl+N.",
+                ),
+                secondary,
+            )
         } else {
-            ui.styled_text(
+            (
                 tr(
-                    "После загрузки выберите сервер и нажмите кнопку подключения.",
-                    "Once loaded, choose a server and press the power button.",
+                    "Название добавится автоматически.",
+                    "The name is filled in automatically.",
                 ),
-                TextStyle::new(12.5),
-                secondary.fade(0.85),
+                secondary,
+            )
+        };
+        let note = fit_text(ui, note, &TextStyle::new(13.), inner.width());
+        ui.painter().text(vec2(inner.min.x, y + 46.), &note, color);
+        if home.options {
+            let options_h = if roomy { 138. } else { 114. };
+            let opts = Rect::from_min_size(
+                vec2(inner.min.x, inner.max.y - options_h),
+                vec2(inner.width(), options_h),
             );
+            if opts.min.y > y + 77. {
+                let mid = (opts.min.y + y + 60.) * 0.5;
+                ui.painter().line(
+                    vec2(inner.min.x, mid),
+                    vec2(inner.max.x, mid),
+                    1.,
+                    fg.fade(0.12),
+                );
+            }
+            ui.in_rect("first-options", opts, |ui| {
+                ui.surface = surface;
+                ui.spacing = if roomy { 12. } else { 5. };
+                ui.styled_text(
+                    tr("Параметры подключения", "Connection settings"),
+                    TextStyle::new(if roomy { 17. } else { 15. }).weight(Weight::Semibold),
+                    fg,
+                );
+                let mut engine = app.state.connection.engine.index();
+                let mut mode = app.state.connection.mode.index();
+                let a = crate::settings::labeled_segmented_inline(
+                    ui,
+                    tr("Движок", "Engine"),
+                    &mut engine,
+                    &Engine::LABELS,
+                    252.,
+                );
+                let b = crate::settings::labeled_segmented_inline(
+                    ui,
+                    tr("Режим", "Mode"),
+                    &mut mode,
+                    &ConnectionMode::localized_labels(),
+                    350.,
+                );
+                if a || b {
+                    app.state.connection.engine = Engine::from_index(engine);
+                    app.state.connection.mode = ConnectionMode::from_index(mode);
+                    app.save();
+                    ui.ctx.request_relayout();
+                }
+            });
+        }
+    });
+    let k = motion::reveal(ui.ctx, "first-panel");
+    motion::with_fade(ui, k, |ui| {
+        let hero = hero.translate(vec2(0., motion::rise(k)));
+        connection_panel(ui, hero, hero, app)
+    });
+}
+
+fn quick_add(ui: &mut Ui, app: &mut Mecta) {
+    let width = ui.available_width();
+    let btn_w = if width < 420. { 120. } else { 146. };
+    let field_w = (width - btn_w - 10.0).max(110.0);
+    ui.horizontal(|ui| {
+        ui.spacing = 10.;
+        let url_resp = ui.add(
+            TextEdit::new(&mut app.quick_link)
+                .password()
+                .hint("https://example.com/subscribe")
+                .icon(Icon::Link)
+                .width(field_w),
+        );
+        ui.ctx
+            .access_label(url_resp.id, tr("Ссылка на VPN", "VPN link"));
+        if url_resp.changed() {
+            app.quick_error = false;
+        }
+        let add = ui.add(
+            GlassButton::new(tr("Добавить", "Add"))
+                .icon(Icon::Check)
+                .prominent()
+                .width(btn_w),
+        );
+        if add.clicked()
+            || (url_resp.focused && ui.ctx.input.take_key(rust_glass::input::Key::Enter))
+        {
+            let url = app.quick_link.trim().to_string();
+            if url.is_empty() {
+                app.quick_error = true;
+            } else {
+                app.editor = Editor {
+                    url,
+                    ..Default::default()
+                };
+                if app.commit_editor(ui.ctx) {
+                    app.quick_link.clear();
+                    app.quick_error = false;
+                    ui.ctx.set_focus(None);
+                    motion::reset(ui.ctx);
+                } else {
+                    app.quick_error = true;
+                }
+            }
+            ui.ctx.request_relayout();
         }
     });
 }

@@ -56,6 +56,115 @@ impl Tuning {
     pub const BOUNCY: Tuning = Tuning::new(0.48, 0.68);
 }
 
+/// Parameters in physical units. A spring follows
+/// `mass * x'' + damping * x' + stiffness * (x-target) = 0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Physics {
+    /// Force per unit displacement.
+    pub stiffness: f32,
+    /// Viscous damping coefficient.
+    pub damping: f32,
+    /// Inertial mass.
+    pub mass: f32,
+}
+
+impl Physics {
+    /// Recover physical coefficients without changing the original response.
+    pub fn from_tuning(tuning: Tuning, mass: f32) -> Self {
+        let w = std::f32::consts::TAU / tuning.response.max(0.01);
+        let mass = mass.max(0.001);
+        Self { stiffness: w * w * mass, damping: 2. * mass * w * tuning.damping, mass }
+    }
+
+    /// Convert to a tuning, preserving overdamped springs.
+    pub fn tuning(self) -> Tuning {
+        let mass = self.mass.max(0.001);
+        let w = (self.stiffness.max(0.001) / mass).sqrt();
+        Tuning::new(std::f32::consts::TAU / w, self.damping.max(0.) / (2. * mass * w))
+    }
+}
+
+/// Smooth, clamped values between sorted keyframes. Time uses the caller's
+/// units, so a curve can equally describe seconds or normalized progress.
+pub fn keyframes(keys: &[(f32, f32)], time: f32) -> f32 {
+    let Some(&(first, value)) = keys.first() else {
+        return 0.;
+    };
+    if time <= first {
+        return value;
+    }
+    for p in keys.windows(2) {
+        let [(t0, x0), (t1, x1)] = [p[0], p[1]];
+        if time <= t1 && t1 > t0 {
+            let t = (time - t0) / (t1 - t0);
+            return x0 + (x1 - x0) * t * t * (3. - 2. * t);
+        }
+    }
+    keys[keys.len() - 1].1
+}
+
+/// An independent visual timeline. Input, clipboard, networking and the
+/// monotonic app clock are never delayed by inspection or frame stepping.
+#[derive(Clone, Copy, Debug)]
+pub struct Timeline {
+    /// Seconds along the visual timeline.
+    pub time: f64,
+    rate: f32,
+    step: f32,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self { time: 0., rate: 1., step: 0. }
+    }
+}
+
+impl Timeline {
+    /// Current multiplier, or zero when paused.
+    pub fn rate(&self) -> f32 {
+        self.rate
+    }
+    /// Set a safe speed for visual inspection. Zero pauses playback.
+    pub fn set_rate(&mut self, rate: f32) {
+        self.rate = if rate.is_finite() { rate.clamp(0., 4.) } else { 1. };
+        self.step = 0.;
+    }
+    /// Pause and advance exactly one frame on the next distinct host tick.
+    pub fn step_once(&mut self, hz: u16) {
+        self.rate = 0.;
+        self.step = 1. / f32::from(hz.clamp(1, 360));
+    }
+    pub(crate) fn step_pending(&self) -> bool {
+        self.step > 0.
+    }
+    pub(crate) fn advance(&mut self, elapsed: f64) -> f32 {
+        if elapsed <= 0. {
+            return 0.;
+        }
+        let delta = if self.rate == 0. {
+            f64::from(std::mem::take(&mut self.step))
+        } else {
+            elapsed * f64::from(self.rate)
+        };
+        self.time += delta;
+        // Exact integration handles long frames. Decouple a genuine idle gap
+        // from the first press that wakes the window.
+        if elapsed > 0.25 && self.rate > 0. { (1. / 60.) * self.rate } else { delta as f32 }
+    }
+}
+
+thread_local! {
+    static SPRING_COUNTER: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub(crate) fn start_counting(enabled: bool) {
+    SPRING_COUNTER.with(|n| n.set(enabled.then_some(0)));
+}
+
+pub(crate) fn spring_count() -> u32 {
+    SPRING_COUNTER.with(Cell::get).unwrap_or_default()
+}
+
 /// A value that follows its target like a damped spring.
 ///
 /// # Examples
@@ -125,10 +234,23 @@ impl Spring {
             return false;
         }
         let w = std::f32::consts::TAU / tuning.response.max(0.01);
-        let z = tuning.damping.clamp(0.05, 1.0);
+        let z = tuning.damping.clamp(0.05, 8.0);
+        let dt = dt.max(0.);
         let x0 = self.value - target;
         let v0 = self.velocity;
-        let (x, v, reach) = if z > 0.999 {
+        if x0 == 0. && v0 == 0. {
+            return false;
+        }
+        let (x, v, reach) = if z > 1.001 {
+            // Sum of two decaying exponentials, stable for large dt.
+            let r = (z * z - 1.).sqrt();
+            let slow = -w / (z + r);
+            let fast = -w * (z + r);
+            let a = (v0 - fast * x0) / (slow - fast);
+            let x1 = a * (slow * dt).exp();
+            let x2 = (x0 - a) * (fast * dt).exp();
+            (x1 + x2, x1 * slow + x2 * fast, x1.abs() + x2.abs())
+        } else if z > 0.999 {
             let c = v0 + w * x0;
             let e = (-w * dt).exp();
             let (x, v) = ((x0 + c * dt) * e, (v0 - w * c * dt) * e);
@@ -151,7 +273,20 @@ impl Spring {
             self.velocity = 0.0;
             return false;
         }
+        SPRING_COUNTER.with(|n| {
+            if let Some(count) = n.get() {
+                n.set(Some(count + 1))
+            }
+        });
         true
+    }
+
+    /// Transfer an impulse without losing the current position or velocity.
+    pub fn impulse(&mut self, force_seconds: f32, mass: f32) {
+        if !reduce_motion() {
+            self.started = true;
+            self.velocity += force_seconds / mass.max(0.001);
+        }
     }
 
     /// Jumps to `value` and stops.
@@ -303,5 +438,51 @@ mod tests {
         let mut s = Spring::new(0.0);
         s.step(100.0, Tuning::BOUNCY, 5.0);
         assert!((s.value - 100.0).abs() < 1.0);
+    }
+}
+
+#[cfg(test)]
+mod physics_tests {
+    use super::*;
+    #[test]
+    fn retarget_is_continuous_across_refresh_rates() {
+        set_reduce_motion(false);
+        for damping in [0.65, 1.0, 1.6] {
+            let t = Tuning::new(0.49, damping);
+            let derived = Physics::from_tuning(t, 2.4).tuning();
+            assert!((derived.response - t.response).abs() < 0.00001);
+            assert!((derived.damping - damping).abs() < 0.00001);
+            let mut base = Spring::new(0.);
+            base.step(42., t, 0.12);
+            let velocity = base.velocity;
+            base.step(-14., t, 0.);
+            assert!((base.velocity - velocity).abs() < 0.01);
+            let mut exact = base;
+            exact.step(-14., t, 0.25);
+            for hz in [30, 60, 120, 144, 165] {
+                let mut s = base;
+                for _ in 0..hz {
+                    s.step(-14., t, 0.25 / hz as f32);
+                }
+                assert!((s.value - exact.value).abs() < 0.002);
+                assert!((s.velocity - exact.velocity).abs() < 0.025);
+            }
+        }
+    }
+
+    #[test]
+    fn one_step_does_not_repeat_during_relayout() {
+        let mut clock = Timeline::default();
+        clock.set_rate(0.25);
+        clock.advance(0.2);
+        clock.step_once(120);
+        assert_eq!(clock.advance(0.), 0.);
+        assert!((clock.advance(0.2) - 1. / 120.).abs() < 1e-6);
+        assert_eq!(clock.advance(0.2), 0.);
+        assert!((clock.time - 0.05 - 1. / 120.).abs() < 1e-6);
+        let keys = [(0., 1.), (0.5, 2.), (1., 0.4)];
+        assert_eq!(keyframes(&keys, -1.), 1.);
+        assert_eq!(keyframes(&keys, 0.25), 1.5);
+        assert_eq!(keyframes(&keys, 2.), 0.4);
     }
 }

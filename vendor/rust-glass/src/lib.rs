@@ -63,7 +63,7 @@ pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
 pub use icon::Icon;
 pub use material::{Corner, Glass, GlassShape, Material};
-pub use paint::{ImageId, Painter};
+pub use paint::{ImageId, Painter, ProceduralImage};
 pub use theme::{Surface, Theme};
 pub use ui::{Ui, Widget};
 /// The windowing library rust-glass runs on, for [`App::window_created`].
@@ -88,12 +88,13 @@ pub mod prelude {
     pub use crate::widgets::scroll::ScrollArea;
     pub use crate::widgets::segmented::Segmented;
     pub use crate::widgets::slider::{DragValue, Slider, Stepper};
-    pub use crate::widgets::tab_bar::TabBar;
+    pub use crate::widgets::tab_bar::{TabBar, TabStyle};
     pub use crate::widgets::text_edit::TextEdit;
     pub use crate::widgets::toggle::Toggle;
     pub use crate::widgets::window::Window;
     pub use crate::{
         App, Color, Context, Corner, FrameInfo, Glass, GlassShape, Icon, Id, ImageId, Material, Options,
-        Order, Quality, Rect, Response, Sense, Surface, Theme, Ui, Vec2, Widget, rect, run, vec2,
+        Order, ProceduralImage, Quality, Rect, Response, Sense, Surface, Theme, Ui, Vec2, Widget, rect, run,
+        vec2,
     };
 }

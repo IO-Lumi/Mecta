@@ -28,6 +28,8 @@ const ARC: u32 = 4u;
 const LINE: u32 = 5u;
 // The inside of glass drawn at half resolution: premultiplied, scaled up.
 const HALF: u32 = 6u;
+const RIBBON: u32 = 7u;
+const CATCHLIGHT: u32 = 8u;
 
 struct VOut {
     @builtin(position) pos: vec4f,
@@ -46,7 +48,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         let r = s.stroke + 1.0;
         lo = min(s.rect.xy, s.rect.zw) - r;
         hi = max(s.rect.xy, s.rect.zw) + r;
-    } else if (s.kind == RRECT || s.kind == ARC) {
+    } else if (s.kind == RRECT || s.kind == ARC || s.kind >= RIBBON) {
         let e = s.soft * 2.5 + 1.0;
         lo -= e;
         hi += e;
@@ -77,6 +79,26 @@ fn fs(in: VOut) -> @location(0) vec4f {
     } else if (s.kind == SPRITE) {
         let t = textureSampleLevel(sprites, samp, in.t, 0.0);
         color = vec4f(t.rgb / max(t.a, 1e-4), t.a * s.color.a);
+    } else if (s.kind == CATCHLIGHT) {
+        let radius = max(1.0, half.x);
+        let q = (p - center) / radius;
+        let r = length(q);
+        cov = edge_aa((r - 1.0) * radius);
+        let l = normalize(vec2f(-0.49, -0.88) + s.uv.xy * 0.48);
+        let side = dot(l, q);
+        let near = max(0.0, side);
+        let far = max(0.0, -side);
+        // Grazing light on the shoulder, and a second inverted reflection
+        // inside the lower lip. Keep the centre clear for the symbol.
+        let ring = 1.0 - smoothstep(0.0, max(0.021, 1.65 / radius), abs(r - 0.984));
+        let shoulder = exp2(-abs(r - 0.898) * 25.0);
+        let glow = exp2(-abs(r - 0.82) * 8.6);
+        let face = smoothstep(0.17, 0.76, side + (r * r - side * side) * 0.3);
+        let edge = (0.08 + side * side * 0.84) * ring;
+        let highlight = 0.13 * face + shoulder * (0.05 + near * near * 0.72);
+        let reflected = glow * (0.14 + 0.8 * far * far) + shoulder * far * far * 0.50;
+        color = vec4f(mix(s.color.rgb, vec3f(1.0), clamp(0.74 + side * 0.48, 0.0, 1.0)),
+                      s.color.a * min(1.0, edge + highlight + reflected));
     } else if (s.kind == LINE) {
         let a = s.rect.xy;
         let ab = s.rect.zw - a;
@@ -114,7 +136,10 @@ fn fs(in: VOut) -> @location(0) vec4f {
         } else {
             cov = edge_aa(d);
         }
-        if (s.kind == IMAGE) {
+        if (s.kind == RIBBON) {
+            let uv = (p - s.rect.xy) / max(half * 2.0, vec2f(1.0));
+            color = vec4f(ribbon(uv, p, s.uv, s.color.rgb, s.color2.rgb), s.color.a);
+        } else if (s.kind == IMAGE) {
             let texels = abs(s.uv.zw - s.uv.xy) * vec2f(textureDimensions(image));
             let ratio = texels / max(half * 2.0, vec2f(1.0));
             let lod = max(log2(max(max(ratio.x, ratio.y), 0.001)), 0.0);

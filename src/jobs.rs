@@ -100,9 +100,14 @@ impl Downloads {
 /// A burst of slider changes should only leave one pending disk write. The
 /// worker never holds the slot while serializing, fsyncing or notifying UI.
 type Save = (PathBuf, Persisted, Option<Waker>);
+enum WriteSignal {
+    Pending,
+    #[cfg(test)]
+    Barrier(mpsc::SyncSender<()>),
+}
 pub struct Writer {
     slot: Arc<Mutex<Option<Save>>>,
-    signal: Option<mpsc::SyncSender<()>>,
+    signal: Option<mpsc::SyncSender<WriteSignal>>,
     worker: Option<JoinHandle<()>>,
     pub error: Arc<Mutex<Option<std::io::ErrorKind>>>,
 }
@@ -114,7 +119,15 @@ impl Writer {
         let pending = slot.clone();
         let status = error.clone();
         let worker = thread::spawn(move || {
-            while rx.recv().is_ok() {
+            while let Ok(signal) = rx.recv() {
+                match signal {
+                    #[cfg(test)]
+                    WriteSignal::Barrier(ack) => {
+                        let _ = ack.send(());
+                        continue;
+                    }
+                    WriteSignal::Pending => {}
+                }
                 let item = pending.lock().unwrap().take();
                 if let Some((dir, mut snapshot, waker)) = item {
                     snapshot.sync_active_profile();
@@ -139,6 +152,18 @@ impl Writer {
             error,
         }
     }
+    /// Headless frames may complete before the OS even schedules the writer.
+    /// Synchronize disk assertions only, never input or rendering.
+    #[cfg(test)]
+    pub fn wait_for_writes(&self) {
+        let (ack, rx) = mpsc::sync_channel(1);
+        self.signal
+            .as_ref()
+            .unwrap()
+            .send(WriteSignal::Barrier(ack))
+            .unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    }
     pub fn save(&self, state: &Persisted, waker: Option<Waker>) {
         self.submit(state::config_dir(), state, waker);
     }
@@ -146,7 +171,8 @@ impl Writer {
         let item = (dir, state.clone(), waker);
         let replaced = self.slot.lock().unwrap().replace(item);
         drop(replaced);
-        if let Err(mpsc::TrySendError::Disconnected(_)) = self.signal.as_ref().unwrap().try_send(())
+        if let Err(mpsc::TrySendError::Disconnected(_)) =
+            self.signal.as_ref().unwrap().try_send(WriteSignal::Pending)
         {
             *self.error.lock().unwrap() = Some(std::io::ErrorKind::BrokenPipe);
         }

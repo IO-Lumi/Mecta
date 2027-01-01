@@ -49,7 +49,7 @@ fn sd_squircle(p: vec2f, half: vec2f, r_in: vec2f, n: f32) -> vec3f {
 // Coverage of a pixel at signed distance `d`. Slightly wider than one pixel,
 // which hides the stair steps of nearly straight edges.
 fn edge_aa(d: f32) -> f32 {
-    return smoothstep(0.72, -0.72, d);
+    return 1.0 - smoothstep(-0.72, 0.72, d);
 }
 
 // Coverage of one mask, without the masks it is combined with.

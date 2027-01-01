@@ -1,61 +1,21 @@
-//! Brand artwork for the About block: the app logo, the custom SVG banner
-//! and the shake animation of the app name.
-
-use std::path::PathBuf;
+//! The shared, embedded app icon, optional illustrations and local details.
+use crate::i18n::tr;
+use rust_glass::prelude::*;
 use std::time::Duration;
 
-use rust_glass::prelude::*;
-
-use crate::i18n::tr;
-use crate::state::config_dir;
-
-/// Built-in banner used when no custom `about.svg` is found.
-pub const TEMPLATE_SVG: &str = include_str!("../about.svg");
-/// App icon shipped with the binary.
 const LOGO_PNG: &[u8] = include_bytes!("../logo.png");
-/// Name of the custom banner file looked up in the working and config folders.
-pub const SVG_FILE_NAME: &str = "about.svg";
-/// Longest edge of the rendered SVG texture, in pixels.
 const MAX_SVG_EDGE: f32 = 1400.0;
-/// Longest edge of the uploaded app logo, in pixels.
-const MAX_LOGO_EDGE: u32 = 192;
-
-/// An SVG rasterized on a worker and uploaded to the active GPU context.
-#[derive(Clone, Copy, Debug)]
-pub struct LoadedSvg {
-    /// Texture handle from [`Context::add_image`].
-    pub image: ImageId,
-    /// Width in pixels.
-    pub width: u32,
-    /// Height in pixels.
-    pub height: u32,
-}
-
-impl LoadedSvg {
-    /// Width divided by height.
-    pub fn aspect(&self) -> f32 {
-        self.width as f32 / self.height.max(1) as f32
-    }
-}
-
+const MAX_LOGO_EDGE: u32 = 256;
 pub type Pixels = Result<(u32, u32, Vec<u8>), String>;
-struct AboutData {
-    banner: Pixels,
-    hwid: Result<String, String>,
-    fallback: bool,
-}
 
 #[derive(Default)]
 pub struct BrandAssets {
     pub logo: Option<ImageId>,
-    pub svg: Option<LoadedSvg>,
     pub hwid: Option<Result<String, String>>,
-    pub fallback: bool,
-    pending: Option<std::sync::mpsc::Receiver<AboutData>>,
+    pending: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
 }
 
 impl BrandAssets {
-    /// Only visiting About requires a banner and an installation identifier.
     pub fn ensure_about(&mut self, ctx: &mut Context) {
         if self.hwid.is_some() {
             return;
@@ -64,83 +24,27 @@ impl BrandAssets {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             let wake = ctx.waker();
             std::thread::spawn(move || {
-                let custom = find_custom_svg().map(|(_, source)| render_svg(&source));
-                let fallback = matches!(custom, Some(Err(_)));
-                let banner = match custom {
-                    Some(Ok(image)) => Ok(image),
-                    _ => render_svg(TEMPLATE_SVG),
-                };
-                let _ = tx.send(AboutData {
-                    banner,
-                    hwid: crate::subscription::hwid(),
-                    fallback,
-                });
+                let _ = tx.send(crate::subscription::hwid());
                 if let Some(w) = wake {
                     w.wake();
                 }
             });
             rx
         });
-        match rx.try_recv() {
-            Ok(data) => {
-                self.pending = None;
-                self.hwid = Some(data.hwid);
-                self.fallback = data.fallback;
-                if let Ok((width, height, rgba)) = data.banner {
-                    self.svg = Some(LoadedSvg {
-                        image: ctx.add_image(width, height, rgba),
-                        width,
-                        height,
-                    });
-                }
-                ctx.request_relayout();
-            }
+        let result = match rx.try_recv() {
+            Ok(data) => data,
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 if ctx.waker().is_none() {
                     ctx.request_repaint_after(Duration::from_millis(32));
                 }
+                return;
             }
-            Err(_) => {
-                self.hwid = Some(Err(tr(
-                    "Не удалось открыть сведения",
-                    "Could not load details",
-                )
-                .into()));
-            }
-        }
+            Err(_) => Err(tr("Не удалось открыть сведения", "Could not load details").into()),
+        };
+        self.pending = None;
+        self.hwid = Some(result);
+        ctx.request_relayout();
     }
-}
-
-/// Finds a user-provided `about.svg`: the `MECTA_ABOUT_SVG` path, then
-/// `about.svg` in the working folder, then in the config folder. A file with
-/// the built-in template text is not treated as custom.
-fn find_custom_svg() -> Option<(PathBuf, String)> {
-    let mut candidates = Vec::new();
-    if let Ok(path) = std::env::var("MECTA_ABOUT_SVG") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            candidates.push(PathBuf::from(trimmed));
-        }
-    }
-    candidates.push(PathBuf::from(SVG_FILE_NAME));
-    candidates.push(config_dir().join(SVG_FILE_NAME));
-    for path in candidates {
-        if path.is_file() {
-            match std::fs::read_to_string(&path) {
-                Ok(text) if !is_template(&text) => return Some((path, text)),
-                Ok(_) => {}
-                Err(err) => {
-                    eprintln!("mecta: about.svg: {}: {err}", path.display());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Whether `source` is just the built-in template (line endings ignored).
-fn is_template(source: &str) -> bool {
-    source.replace("\r\n", "\n").trim() == TEMPLATE_SVG.replace("\r\n", "\n").trim()
 }
 
 /// Decodes the embedded PNG and scales it down for the GPU texture.
@@ -196,44 +100,13 @@ pub fn render_svg(source: &str) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((width, height, rgba))
 }
 
-/// Draws `svg` inside `area`, centered and scaled to fit without stretching.
-/// Returns the rectangle it occupied.
-pub fn draw_svg(ui: &mut Ui, svg: &LoadedSvg, area: Rect, corner: f32) -> Rect {
-    let aspect = svg.aspect();
-    let mut width = area.width();
-    let mut height = width / aspect;
-    if height > area.height() {
-        height = area.height();
-        width = height * aspect;
-    }
-    let out = Rect::from_center_size(area.center(), vec2(width, height));
-    {
-        let mut p = ui.painter();
-        p.shadow(
-            out.translate(vec2(0.0, 3.0)),
-            corner,
-            12.0,
-            Color::black(0.28),
-        );
-        p.image(
-            out,
-            corner,
-            svg.image,
-            rect(0.0, 0.0, 1.0, 1.0),
-            Color::WHITE,
-        );
-        p.stroke(out, corner, 1.0, Color::white(0.20));
-    }
-    out
-}
-
 /// Horizontal offset of the shaking app name. Clicking starts a short damped
 /// shake; `calm` disables it when reduced motion is requested.
 pub fn shake_offset(ui: &mut Ui, id: Id, clicked: bool, calm: bool) -> f32 {
     if calm {
         return 0.0;
     }
-    let now = ui.ctx.time;
+    let now = ui.ctx.motion.time;
     let mut started: f64 = ui.ctx.get(id.with("shake-start"));
     if clicked {
         started = now;
@@ -259,13 +132,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_template_and_logo_decode() {
-        let (w, h, rgba) = render_svg(TEMPLATE_SVG).expect("template renders");
+    fn embedded_illustration_and_logo_decode() {
+        let (w, h, rgba) =
+            render_svg(include_str!("../assets/horizon.svg")).expect("illustration renders");
         assert!(w > 200 && h > 60);
         assert_eq!(rgba.len(), (w * h * 4) as usize);
         assert!(
             rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
-            "template is not empty"
+            "illustration is not empty"
         );
         let (lw, lh, logo) = decode_logo().expect("logo decodes");
         assert!(lw > 0 && lh > 0);
@@ -273,11 +147,7 @@ mod tests {
     }
 
     #[test]
-    fn template_is_recognized_and_bad_svg_is_rejected() {
-        assert!(is_template(TEMPLATE_SVG));
-        let crlf = TEMPLATE_SVG.replace("\r\n", "\n").replace('\n', "\r\n");
-        assert!(is_template(&crlf));
-        assert!(!is_template("<svg xmlns=\"http://www.w3.org/2000/svg\"/>"));
+    fn malformed_svg_is_rejected() {
         assert!(render_svg("<svg").is_err());
         let (w, h, rgba) = render_svg(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#FF8000"/></svg>"##,

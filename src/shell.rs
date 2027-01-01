@@ -45,9 +45,16 @@ pub fn content_top() -> f32 {
     MARGIN + TOP_BAR_HEIGHT + PAGE_GAP
 }
 
+pub fn tabs() -> [(Icon, &'static str); 3] {
+    [
+        (Icon::Home, tr("Главная", "Home")),
+        (Icon::Gear, tr("Настройки", "Settings")),
+        (Icon::Heart, "SUPPORT"),
+    ]
+}
+
 /// Draws the vertical-tabs sidebar over the full window height.
 pub fn sidebar(ctx: &mut Context, app: &mut Mecta) {
-    motion::begin(ctx, &app.state.prefs);
     let screen = ctx.screen;
     let width = sidebar_width(screen.width(), app.state.prefs.effects.mini_sidebar);
     let side = 1.0 - app.nav_dock.value;
@@ -68,13 +75,22 @@ pub fn sidebar(ctx: &mut Context, app: &mut Mecta) {
     );
     let rail = width < 120.0;
     let pad = if rail { 10.0 } else { 12.0 };
+    let mut material = ctx.theme.thick;
+    // Keep detail behind the navigation visible without weakening text.
+    if !ctx.theme.reduce_transparency && !ctx.theme.increase_contrast {
+        material.blur *= 0.69;
+        material.dark_range.1 = (material.dark_range.1 + 0.14).min(1.);
+        material.light_range.0 *= 0.91;
+        material.rim *= 1.14;
+        material.saturation *= 1.07;
+    }
     Panel::new("sidebar", rect)
         .corner(Corner::Radius(28.0))
-        .material(ctx.theme.thick)
+        .material(material)
         .padding(pad)
         .show(ctx, |ui| {
             ui.spacing = 0.0;
-            let k = motion::reveal(ui.ctx, "sidebar-inner");
+            let k = motion::chrome(ui.ctx, app);
             let saved_opacity = ui.opacity;
             ui.opacity = saved_opacity * motion::fade(k);
             ui.cursor.y += motion::rise(k) * 0.6;
@@ -83,11 +99,14 @@ pub fn sidebar(ctx: &mut Context, app: &mut Mecta) {
             ui.space(if rail { 10.0 } else { 14.0 });
             profile_card(ui, app, rail, inner_w);
             ui.space(if rail { 12.0 } else { 20.0 });
-            let items = [
-                (Icon::Home, tr("Главная", "Home")),
-                (Icon::Gear, tr("Настройки", "Settings")),
-            ];
-            nav(ui, app, rail, &items);
+            let items = tabs();
+            if TabBar::new(&mut app.tab, &items)
+                .style(tab_style(app.state.prefs.effects.tab_style))
+                .show_vertical(ui, Id::new("sidebar-tabs"))
+            {
+                motion::reset(ui.ctx);
+                ui.ctx.request_relayout();
+            }
             status(ui, app, rail, inner_w);
             ui.opacity = saved_opacity;
         });
@@ -230,7 +249,6 @@ fn profile_card(ui: &mut Ui, app: &mut Mecta, rail: bool, width: f32) {
 /// Centered dock-style pill at the top of the window (dock mode only):
 /// only the profile selector lives here, themes and backgrounds stay in Settings.
 pub fn top_bar(ctx: &mut Context, app: &mut Mecta) {
-    motion::begin(ctx, &app.state.prefs);
     let screen = ctx.screen;
     let dock = app.nav_dock.value;
     if dock <= 0.002 {
@@ -250,7 +268,7 @@ pub fn top_bar(ctx: &mut Context, app: &mut Mecta) {
         .padding(10.0)
         .show(ctx, |ui| {
             ui.spacing = 0.0;
-            let k = motion::reveal(ui.ctx, "topbar-inner");
+            let k = motion::chrome(ui.ctx, app);
             let saved_opacity = ui.opacity;
             ui.opacity = saved_opacity * motion::fade(k);
             let inner = ui.max_rect;
@@ -360,6 +378,7 @@ fn brand(ui: &mut Ui, app: &Mecta, rail: bool, width: f32) {
             Vec2::splat(size),
         )
     };
+    crate::surprises::observe(ui, crate::surprises::Spot::Brand, logo);
     let radius = size * 0.26;
     let accent = ui.ctx.theme.accent;
     let accent_fill = ui.ctx.theme.fill(accent);
@@ -370,11 +389,7 @@ fn brand(ui: &mut Ui, app: &Mecta, rail: bool, width: f32) {
         crate::appearance::on_color(accent_fill)
     };
     let image = app.brand.logo;
-    if let Some(start) = app.launch_at.filter(|_| app.state.prefs.effects.morph) {
-        let t = (ui.ctx.time - start) as f32 * app.state.prefs.effects.speed / 0.61;
-        crate::feedback::drops(ui.ctx, logo.center(), size, t, false);
-    }
-    {
+    if !crate::feedback::arrival(ui.ctx, app, logo, false) {
         let mut p = ui.painter();
         p.shadow(
             logo.translate(vec2(0.0, 3.0)),
@@ -398,9 +413,9 @@ fn brand(ui: &mut Ui, app: &Mecta, rail: bool, width: f32) {
         }
     }
     if !rail {
-        let name = ui.layout_text(APP_NAME, &TextStyle::new(19.0).weight(Weight::Bold));
+        let name = ui.layout_text(APP_NAME, &crate::widgets::display_style(19.));
         let text_c = ui.surface.text_color();
-        ui.painter().text(
+        ui.painter().glass_text(
             vec2(logo.max.x + 11.0, row.center().y - name.size.y * 0.5),
             &name,
             text_c,
@@ -408,121 +423,11 @@ fn brand(ui: &mut Ui, app: &Mecta, rail: bool, width: f32) {
     }
 }
 
-/// The section tabs, each exposed as a `Tab` for assistive tools.
-fn nav(ui: &mut Ui, app: &mut Mecta, rail: bool, items: &[(Icon, &'static str)]) {
-    let width = ui.available_width();
-    let item_h = if rail { 58.0 } else { 44.0 };
-    let gap = if rail { 6.0 } else { 4.0 };
-    let dark = ui.surface.darkness() > 0.5;
-    let accent = ui.ctx.theme.accent;
-    let text_c = ui.surface.text_color();
-    let fx = &app.state.prefs.effects;
-    let y = app.tab as f32 * (item_h + gap);
-    let thumb_id = Id::new("nav-thumb");
-    let offset = if ui.ctx.theme.reduce_motion {
-        y
-    } else {
-        ui.ctx.animate(thumb_id, y, fx.spring())
-    };
-    // Stretch the glass a little along the direction of travel so the
-    // selection feels liquid while it springs between tabs.
-    let stretch = if ui.ctx.theme.reduce_motion {
-        0.0
-    } else {
-        let spring: Spring = ui.ctx.get(thumb_id);
-        (spring.velocity.abs() * 0.022).min(6.0)
-    };
-    let thumb = Rect::from_center_size(
-        vec2(
-            ui.cursor.x + width * 0.5,
-            ui.cursor.y + offset + item_h * 0.5,
-        ),
-        vec2(width, item_h + stretch),
-    );
-    let mut m = ui.ctx.theme.regular;
-    m.shadow *= 0.4;
-    m.tint = Some(
-        ui.ctx
-            .theme
-            .fill(accent)
-            .alpha(if dark { 0.33 } else { 0.18 }),
-    );
-    m.rim *= 0.7;
-    ui.glass(Id::new("sidebar-selection"), thumb, 16.0, m, false);
-    for (i, (icon, label)) in items.iter().enumerate() {
-        if i > 0 {
-            ui.space(gap);
-        }
-        let r = ui.allocate(vec2(width, item_h));
-        let id = ui.make_id(("sidebar-tab", i));
-        let resp = ui.interact(id, r, Sense::Click);
-        ui.ctx.focusable(id);
-        if resp.hovered {
-            ui.ctx.cursor = Cursor::Pointer;
-        }
-        let selected = app.tab == i;
-        if let Some(node) = ui.access(id, Role::Tab, r) {
-            node.label(*label).selected(selected);
-        }
-        let hover = ui
-            .ctx
-            .animate_bool(id.with("hover"), resp.hovered && !selected, Tuning::SNAP);
-        let on = ui.ctx.animate_bool(id.with("on"), selected, fx.spring());
-        let rest = Color::black(0.0);
-        let hov = if dark {
-            Color::white(0.10)
-        } else {
-            Color::black(0.075)
-        };
-        let active = rest;
-        let fill = rest.lerp(hov, hover).lerp(active, on.clamp(0.0, 1.0));
-        let icon_c = text_c.lerp(accent.lerp(text_c, 0.6), on.clamp(0.0, 1.0));
-        let pop = 1.0 + (on - 1.0).clamp(-0.25, 0.25) * 0.16;
-        let style = TextStyle::new(if rail { 10.5 } else { 14.0 }).weight(if selected {
-            Weight::Semibold
-        } else {
-            Weight::Medium
-        });
-        let l = ui.layout_text(label, &style);
-        {
-            let mut p = ui.painter();
-            p.fill(r, Corner::Radius(14.0), fill);
-            if on > 0.01 {
-                p.stroke(
-                    r.shrink(0.75),
-                    Corner::Radius(14.0),
-                    1.0,
-                    accent.alpha(0.18 * on),
-                );
-            }
-            if rail {
-                p.icon(vec2(r.center().x, r.center().y - 10.0), 20.0, *icon, icon_c);
-                p.text(
-                    vec2(r.center().x - l.size.x * 0.5, r.max.y - l.size.y - 7.0),
-                    &l,
-                    text_c,
-                );
-            } else {
-                p.icon(
-                    vec2(r.min.x + 24.0, r.center().y),
-                    18.0 * pop,
-                    *icon,
-                    icon_c,
-                );
-                p.text(
-                    vec2(r.min.x + 44.0, r.center().y - l.size.y * 0.5),
-                    &l,
-                    text_c,
-                );
-            }
-        }
-        ui.focus_ring(id, r, Corner::Radius(14.0));
-        if resp.clicked && app.tab != i {
-            app.tab = i;
-            ui.ctx.set(Id::new("page-appear"), Spring::new(0.0));
-            motion::reset(ui.ctx);
-            ui.ctx.request_relayout();
-        }
+pub fn tab_style(index: usize) -> TabStyle {
+    match index {
+        1 => TabStyle::Text,
+        2 => TabStyle::Circle,
+        _ => TabStyle::Combined,
     }
 }
 
@@ -565,12 +470,11 @@ pub fn profile_sheet(
         let accent = ui.ctx.theme.accent;
         let accent_fill = ui.ctx.theme.fill(accent);
 
-        let title = ui.layout_text(
+        ui.glass_text(
             tr("Профили", "Profiles"),
-            &TextStyle::new(22.0).weight(Weight::Bold),
+            crate::widgets::display_style(22.),
+            text_color,
         );
-        let head = ui.allocate(vec2(ui.available_width(), title.size.y));
-        ui.painter().text(head.min, &title, text_color);
         ui.styled_text(
             tr(
                 "У каждого профиля свои подписки, подключение и DNS. При переключении VPN отключается.",

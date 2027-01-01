@@ -22,6 +22,7 @@ pub struct HomePrefs {
     pub cards: bool,
     pub style: usize,
     pub clear_lens: bool,
+    pub ring: usize,
     pub power_right: bool,
     pub power_size: f32,
     pub timer: bool,
@@ -43,10 +44,11 @@ impl Default for HomePrefs {
     fn default() -> Self {
         Self {
             cards: false,
-            style: 0,
+            style: 5,
             clear_lens: false,
+            ring: 0,
             power_right: false,
-            power_size: 148.0,
+            power_size: 160.0,
             timer: true,
             options: true,
             actions: true,
@@ -66,8 +68,13 @@ impl Default for HomePrefs {
 
 impl HomePrefs {
     pub fn normalize(&mut self) {
-        self.style = self.style.min(4);
-        self.start_tab = self.start_tab.min(1);
+        if self.style > 5 {
+            self.style = 4;
+        }
+        if self.start_tab > 2 {
+            self.start_tab = 0;
+        }
+        self.ring = self.ring.min(2);
         self.start_section = self.start_section.min(9);
         self.power_size = self.power_size.clamp(104.0, 186.0);
         self.row_height = self.row_height.clamp(46.0, 76.0);
@@ -222,9 +229,79 @@ pub fn sheet_editor(ctx: &mut Context, app: &mut crate::Mecta) {
     app.customize_open = open && !close;
 }
 
+fn dial_sample(ui: &mut Ui, home: &HomePrefs, fx: &crate::state::Effects) {
+    use crate::scene::{Pose, Touch, inks};
+    let width = ui.available_width();
+    let area = ui.allocate(vec2(width, 152.));
+    if !area.intersects(&ui.clip) {
+        return;
+    }
+    let id = ui.make_id("dial-sample");
+    let swatch = ui.ctx.theme.fill(ui.ctx.theme.accent);
+    let pose = Pose::sample(ui.ctx, id.with("pose"), area, fx);
+    let d = (home.power_size * 0.61).clamp(64., 111.);
+    let offset = if home.power_right { width - 85. } else { 85. };
+    let at = Rect::from_center_size(vec2(area.min.x + offset, area.center().y), Vec2::splat(d));
+    let label = tr("Проверить кнопку", "Try the button");
+    let response = ui.interact(id, at, Sense::Click);
+    let mut enabled: bool = ui.ctx.get(id.with("value"));
+    if response.clicked() {
+        enabled = !enabled;
+        ui.ctx.set(id.with("value"), enabled);
+    }
+    crate::surprises::observe(ui, crate::surprises::Spot::Sample, at);
+    ui.ctx.focusable(id);
+    if response.hovered {
+        ui.ctx.cursor = Cursor::Pointer;
+    }
+    if let Some(node) = ui.access(id, Role::Switch, at) {
+        node.label(label).toggled(enabled);
+    }
+    let active = ui
+        .ctx
+        .animate_bool(id.with("active"), enabled, fx.spring())
+        .clamp(0., 1.);
+    let touch = Touch::sample(ui, &response, true, fx);
+    let x = area.min.x + if home.power_right { 22. } else { 166. };
+    let title = fit_text(
+        ui,
+        label,
+        &TextStyle::new(17.).weight(Weight::Semibold),
+        width - 185.,
+    );
+    let sub = ui.layout_text(
+        tr("Предпросмотр без подключения", "Preview without connecting"),
+        &TextStyle::new(13.).wrap((width - 188.).max(60.)),
+    );
+    let y = area.center().y - (title.size.y + sub.size.y + 6.) * 0.5;
+    let mut p = ui.painter();
+    p.ribbon(area, fx.radius, inks(swatch), pose.phase, 0.42, pose.offset);
+    p.gradient(
+        area,
+        fx.radius,
+        Color::black(0.58),
+        Color::black(0.02),
+        vec2(if home.power_right { 1. } else { -1. }, 0.),
+    );
+    p.text(vec2(x, y), &title, Color::WHITE);
+    p.text(vec2(x, y + title.size.y + 6.), &sub, Color::white(0.83));
+    crate::home::Dial {
+        id,
+        area: at,
+        touch,
+        active,
+        symbol: None,
+        ink: Color::WHITE,
+        busy: false,
+    }
+    .draw(ui, home, fx);
+    ui.focus_ring(id, at.expand(4.), Corner::Capsule);
+}
+
 pub fn editor(ui: &mut Ui, prefs: &mut UiPrefs, photo: &mut PowerPhoto) {
     let home = &mut prefs.home;
     let fx = &mut prefs.effects;
+    dial_sample(ui, home, fx);
     group_caption(ui, tr("Фон кнопки", "Button background"));
     let styles = [
         tr("Сияние", "Aurora"),
@@ -232,6 +309,7 @@ pub fn editor(ui: &mut Ui, prefs: &mut UiPrefs, photo: &mut PowerPhoto) {
         tr("Горы", "Mountains"),
         tr("Фото", "Photo"),
         tr("Без фона", "None"),
+        tr("Шёлк", "Silk"),
     ];
     if let Some(style) = choices(ui, "style", &styles, home.style, |ui, r, style| {
         preview(ui, r, home, style, photo.image.as_ref());
@@ -274,6 +352,13 @@ pub fn editor(ui: &mut Ui, prefs: &mut UiPrefs, photo: &mut PowerPhoto) {
                 "Keep only the outline and power icon",
             ),
             &mut home.clear_lens,
+        );
+        labeled_segmented_inline(
+            ui,
+            tr("Ободок", "Ring"),
+            &mut home.ring,
+            &[tr("Ореол", "Halo"), tr("Шкала", "Ticks"), tr("Нет", "Off")],
+            268.,
         );
         adjustment(
             ui,
@@ -387,6 +472,40 @@ pub fn interface(ui: &mut Ui, prefs: &mut UiPrefs) {
         home.sidebar_right = index == 1;
     }
     panel(ui, |ui| {
+        labeled_segmented_inline(
+            ui,
+            tr("Вкладки", "Tabs"),
+            &mut fx.tab_style,
+            &[
+                tr("С подписью", "Labeled"),
+                tr("Текст", "Text"),
+                tr("Значки", "Icons"),
+            ],
+            330.,
+        );
+        ui.space(7.);
+        let explanation = if prefs.increase_contrast || prefs.reduce_transparency {
+            tr(
+                "Эффект скрыт настройками доступности",
+                "Hidden by accessibility settings",
+            )
+        } else if fx.quality == 3 {
+            tr(
+                "Эффект скрыт в режиме энергосбережения",
+                "Hidden while saving power",
+            )
+        } else {
+            tr(
+                "Блики и преломление в заголовках и названии Mecta",
+                "Highlights and refraction in headings and the Mecta name",
+            )
+        };
+        settings_toggle(
+            ui,
+            tr("Стеклянный текст", "Glass text"),
+            explanation,
+            &mut fx.glass_text,
+        );
         switches(
             ui,
             [
@@ -419,7 +538,7 @@ pub fn interface(ui: &mut Ui, prefs: &mut UiPrefs) {
 
     group_caption(ui, tr("При запуске", "On launch"));
     panel(ui, |ui| {
-        let tabs = [tr("Главная", "Home"), tr("Настройки", "Settings")];
+        let tabs = crate::shell::tabs().map(|(_, label)| label);
         labeled_segmented_inline(ui, tr("Вкладка", "Tab"), &mut home.start_tab, &tabs, 286.0);
         let names = std::array::from_fn::<_, 10, _>(category_label);
         let row = ui.allocate(vec2(ui.available_width(), 46.0));
@@ -447,10 +566,7 @@ pub fn interface(ui: &mut Ui, prefs: &mut UiPrefs) {
 }
 
 fn panel(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    let mut material = ui.ctx.theme.thick;
-    material.shadow *= 0.45;
-    material.rim *= 0.7;
-    ui.glass_panel(material, |ui| {
+    ui.card(|ui| {
         ui.spacing = 0.0;
         body(ui);
     });
@@ -586,8 +702,10 @@ fn preview(ui: &mut Ui, r: Rect, home: &HomePrefs, style: usize, photo: Option<&
     } else {
         Color::WHITE
     };
+    let colors = crate::scene::inks(accent_fill);
     let mut p = ui.painter();
     match style {
+        5 => p.ribbon(r, 12., colors, 0., 0.46, Vec2::ZERO),
         0 => {
             p.gradient(
                 r,
@@ -827,7 +945,7 @@ mod tests {
                 power_size: 186.0,
                 row_height: 46.0,
                 style: 4,
-                start_tab: 1,
+                start_tab: 0,
                 start_section: 9,
                 ..HomePrefs::default()
             }

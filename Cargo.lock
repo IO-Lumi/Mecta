@@ -1438,13 +1438,14 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mecta"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
  "getrandom 0.4.4",
  "image",
  "libc",
+ "libloading",
  "png",
  "resvg",
  "rfd",

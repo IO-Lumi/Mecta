@@ -79,18 +79,32 @@ impl PressEffect {
             dt,
         );
         shaped |= s.pull.step(pull, response.tuning(Tuning::new(if held { 0.16 } else { 0.42 }, 0.62)), dt);
-        if held && let Some(p) = r.pointer {
+        if (held || r.hovered)
+            && let Some(p) = r.pointer
+        {
             if r.pressed || s.glow.value < 0.05 {
                 s.glow_at = p - rest.center();
             } else {
                 // Follows the finger a little, staying on the control.
                 let half = rest.size() * 0.5;
                 let to = (p - rest.center()).max(-half).min(half);
-                s.glow_at = s.glow_at.lerp(to, 0.25);
+                let delta = to - s.glow_at;
+                if delta.length() < 0.08 || response.theme.reduce_motion {
+                    s.glow_at = to;
+                } else {
+                    s.glow_at = s.glow_at.lerp(to, 1.0 - (-28.0 * dt).exp());
+                    shaped = true;
+                }
             }
         }
         let glowing = s.glow.step(
-            held as u32 as f32,
+            if held {
+                1.0
+            } else if r.hovered && response.theme.pointer_light && !response.theme.reduce_motion {
+                0.17
+            } else {
+                0.0
+            },
             if held { Tuning::new(0.16, 1.0) } else { Tuning::new(0.55, 1.0) },
             dt,
         );
@@ -102,7 +116,8 @@ impl PressEffect {
 
         let size = rest.size();
         // Grow by a fixed amount rather than a factor, so wide controls do not balloon.
-        let grow = (size.y * 0.16).min(7.0) * s.press.value * motion;
+        let elasticity = response.theme.regular.liquidity;
+        let grow = (size.y * 0.12).min(5.2) * s.press.value * motion * (0.62 + 0.66 * elasticity);
         let p = s.pull.value() * motion;
         let stretch = vec2(p.x.abs() * 0.55 - p.y.abs() * 0.22, p.y.abs() * 0.55 - p.x.abs() * 0.22);
         let rect = Rect::from_center_size(
@@ -117,12 +132,35 @@ impl PressEffect {
             scale: 1.0 + grow.max(0.0) / size.y.max(1.0) * 0.45,
             amount: s.press.value,
             hover: s.hover.value,
-            bend: p.x * 0.018,
+            bend: p.x * 0.018
+                + if response.theme.pointer_light {
+                    (s.glow_at.x / size.x.max(1.0)).clamp(-0.5, 0.5) * 0.58 * s.glow.value * motion
+                } else {
+                    0.0
+                },
             glow: (s.glow.value > 0.003 && strength > 0.0).then(|| {
                 let k = rect.size().x / size.x.max(1.0);
                 (rect.center() + s.glow_at * k, s.glow.value.clamp(0.0, 1.0))
             }),
         }
+    }
+
+    /// Optional second optical layer, painted after an icon or text. Keep
+    /// displacement near the boundary and the label's centre readable.
+    pub fn face_lens(&self, theme: &crate::Theme) -> Option<Glass> {
+        if self.amount < 0.015 || theme.reduce_transparency || theme.reduce_motion {
+            return None;
+        }
+        let round = self.rect.width() < 1.35 * self.rect.height();
+        let k = (self.rect.height() / 58.).clamp(0.32, 1.);
+        let mut m = theme.blob_labels.scaled(k);
+        m.refraction *= if round { 0.35 } else { 0.18 };
+        m.dispersion *= 0.21;
+        m.rim *= 0.23;
+        m.sideways = 0.;
+        let mut lens = Glass::new(self.rect, crate::Corner::Capsule, m).presence(self.amount);
+        lens.light_bend = self.bend;
+        Some(lens)
     }
 
     /// Applies the effect to the glass of the widget.

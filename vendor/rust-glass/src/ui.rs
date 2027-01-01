@@ -184,6 +184,9 @@ impl<'a> Ui<'a> {
             }
         };
         self.content = self.content.union(r);
+        if self.ctx.inspect && r.intersects(&self.clip) && self.ctx.layout_rects.len() < 2048 {
+            self.ctx.layout_rects.push(r.intersect(self.clip));
+        }
         // Whole pixels keep edges and text crisp.
         let p = self.ctx.pixels_per_point;
         let snap = |v: f32| (v * p).round() / p;
@@ -510,6 +513,31 @@ impl<'a> Ui<'a> {
         (out, ui.content.size())
     }
 
+    /// Calm, theme-aware content backing. Uses no blur pass and stays legible
+    /// above photographs. Keep floating controls on the optical layer.
+    pub fn content_surface(&mut self, r: Rect, radius: f32) -> Surface {
+        let t = &self.ctx.theme;
+        let dark = t.dark;
+        let base = if dark { Color::hex(0x141b2a) } else { Color::hex(0xfafcff) };
+        let plate = base.lerp(t.fill(t.accent), if dark { 0.036 } else { 0.015 });
+        let opacity = if t.reduce_transparency || t.increase_contrast {
+            1.
+        } else {
+            0.79 + 0.18 * t.glass_tint.clamp(0., 1.)
+        };
+        let line = (if dark { Color::WHITE } else { Color::BLACK }).alpha(if t.increase_contrast {
+            0.32
+        } else if dark {
+            0.105
+        } else {
+            0.08
+        });
+        let mut p = self.painter();
+        p.fill(r, radius, plate.alpha(opacity));
+        p.stroke(r.shrink(0.5), radius, 1., line);
+        Surface::Content { dark }
+    }
+
     /// Groups the widgets added in `f` on a rounded, nearly opaque card. Cards
     /// are content, not glass: glass belongs on floating controls.
     pub fn card<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
@@ -519,11 +547,10 @@ impl<'a> Ui<'a> {
         let start = self.cursor + vec2(0.0, gap);
         let h = self.size_of(id.with("card")).y;
         let r = Rect::from_min_size(start, vec2(w, h));
-        let fill =
-            if self.surface.darkness() > 0.5 { Color::gray(0.13).alpha(0.88) } else { Color::white(0.86) };
-        self.painter().fill(r, 20.0, fill);
+        let surface = self.content_surface(r, 18.);
         let max = Rect { min: start + vec2(18.0, 16.0), max: vec2(start.x + w - 18.0, self.max_rect.max.y) };
         let mut ui = self.sub(id, max, Dir::Vertical);
+        ui.surface = surface;
         let out = f(&mut ui);
         let used = ui.content.height() + 32.0;
         self.remember(id.with("card"), vec2(w, used));
@@ -593,7 +620,7 @@ impl<'a> Ui<'a> {
     pub fn heading(&mut self, text: &str) -> Response {
         let c = self.surface.text_color();
         let st = TextStyle::new(self.ctx.theme.title_size).weight(Weight::Bold);
-        self.text_role(text, st, c, Role::Heading)
+        self.text_role(text, st, c, Role::Heading, false)
     }
     /// Adds a smaller title.
     pub fn subheading(&mut self, text: &str) -> Response {
@@ -603,16 +630,33 @@ impl<'a> Ui<'a> {
 
     /// Adds text in `style` and `color`.
     pub fn styled_text(&mut self, text: &str, style: TextStyle, color: Color) -> Response {
-        self.text_role(text, style, color, Role::Label)
+        self.text_role(text, style, color, Role::Label, false)
     }
 
-    fn text_role(&mut self, text: &str, mut st: TextStyle, c: Color, role: Role) -> Response {
+    /// Adds a refractive heading, preserving the heading role and layout
+    /// when the theme requests solid text.
+    pub fn glass_heading(&mut self, text: &str) -> Response {
+        let st = TextStyle::new(self.ctx.theme.title_size).weight(Weight::Bold).tracking(-0.025);
+        self.text_role(text, st, self.surface.text_color(), Role::Heading, true)
+    }
+
+    /// Like [Self::styled_text], with a lens shaped by the glyphs. Small or
+    /// wrapped text falls back to solid ink without changing line breaks.
+    pub fn glass_text(&mut self, text: &str, style: TextStyle, color: Color) -> Response {
+        self.text_role(text, style, color, Role::Label, true)
+    }
+
+    fn text_role(&mut self, text: &str, mut st: TextStyle, c: Color, role: Role, glass: bool) -> Response {
         if !self.is_horizontal() && st.wrap.is_none() {
             st.wrap = Some(self.max_rect.width().max(10.0));
         }
         let l = self.layout_text(text, &st);
         let r = self.allocate(l.size);
-        self.painter().text(r.min, &l, c);
+        if glass {
+            self.painter().glass_text(r.min, &l, c);
+        } else {
+            self.painter().text(r.min, &l, c);
+        }
         let id = self.next_id();
         if let Some(n) = self.access(id, role, r) {
             n.label(text);

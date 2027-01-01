@@ -19,6 +19,13 @@ use crate::state::{Server, Subscription, TileSize};
 /// Family name of the bundled Apple-like interface font.
 pub const UI_FONT: &str = "Inter";
 
+/// Display cut of the interface face. Keep smaller text at its native spacing.
+pub fn display_style(size: f32) -> TextStyle {
+    TextStyle::new(size)
+        .weight(Weight::Bold)
+        .tracking(if size >= 26. { -0.035 } else { -0.022 })
+}
+
 /// Registers the bundled fonts and switches the interface to Inter.
 /// Safe to call once during app setup.
 pub fn load_fonts(ctx: &mut Context) {
@@ -174,7 +181,7 @@ impl Widget for GlassButton<'_> {
         if ui.enabled {
             ui.ctx.focusable(id);
         }
-        if r.hovered {
+        if r.hovered && ui.enabled {
             ui.ctx.cursor = Cursor::Pointer;
         }
 
@@ -226,6 +233,11 @@ impl Widget for GlassButton<'_> {
             .unwrap_or_else(|| a.surface().text_color());
 
         let c = gel.rect.center();
+        let face = if ui.enabled && ui.ctx.quality != Quality::Low {
+            gel.face_lens(&ui.ctx.theme)
+        } else {
+            None
+        };
         let total = (tw + gap + iw) * gel.scale;
         let mut x = c.x - total * 0.5;
         let mut p = ui.painter();
@@ -249,6 +261,9 @@ impl Widget for GlassButton<'_> {
             );
         }
 
+        if let Some(face) = face {
+            p.glass(&face);
+        }
         ui.focus_ring(id, gel.rect, Corner::Capsule);
         r
     }
@@ -1109,22 +1124,33 @@ pub fn fit_text(ui: &mut Ui, text: &str, style: &TextStyle, max_width: f32) -> R
     if full.size.x <= max_width || text.is_empty() {
         return full;
     }
-    let chars: Vec<char> = text.chars().collect();
-    let mut lo = 0usize;
-    let mut hi = chars.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let mut candidate: String = chars[..mid].iter().collect();
-        candidate.push('…');
-        if ui.layout_text(&candidate, style).size.x <= max_width {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
+    let ellipsis = ui.layout_text("…", style);
+    let room = max_width - ellipsis.size.x;
+    if room <= 0. {
+        return ellipsis;
     }
-    let mut out: String = chars[..lo].iter().collect();
-    out.push('…');
-    ui.layout_text(&out, style)
+    // Reuse the text shaper's caret stops. Usually this only needs one
+    // extra layout, regardless of the length or UTF-8 width of the name.
+    let mut end = full.hit(vec2(room, 0.)).min(text.len());
+    let mut out = String::with_capacity(end + '…'.len_utf8());
+    for _ in 0..3 {
+        if end == 0 || !text.is_char_boundary(end) {
+            return ellipsis;
+        }
+        out.clear();
+        out.push_str(text[..end].trim_end());
+        out.push('…');
+        let layout = ui.layout_text(&out, style);
+        if layout.size.x <= max_width {
+            return layout;
+        }
+        let x = full.caret(end).0;
+        end = full.hit(vec2(
+            (x - (layout.size.x - max_width).max(style.size * 0.55)).max(0.),
+            0.,
+        ));
+    }
+    ellipsis
 }
 
 /// Returns the two-letter country prefix used by the subscription provider.
@@ -1559,24 +1585,29 @@ pub fn server_row(
             )
         });
     let name_top = cy - (name.size.y + detail.as_ref().map_or(0.0, |d| d.size.y + 1.0)) * 0.5;
+    let select = ui
+        .ctx
+        .animate_bool(id.with("choice"), selected, Tuning::SNAP)
+        .clamp(0., 1.);
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("hover"), resp.hovered, Tuning::SNAP);
     {
         let mut p = ui.painter();
-        if selected {
+        if select > 0.001 {
             p.fill(
                 row,
                 radius,
-                accent_fill.alpha(if dark { 0.24 } else { 0.14 }),
+                accent_fill.alpha(select * if dark { 0.26 } else { 0.13 }),
             );
-            p.stroke(
-                row.shrink(0.6),
-                radius,
-                1.2,
-                accent.alpha(if prefs.increase_contrast { 1.0 } else { 0.56 }),
-            );
-        } else if resp.hovered {
-            p.fill(row, radius, fg.fade(0.07));
+            if prefs.increase_contrast {
+                p.stroke(row.shrink(0.6), radius, 1.2, accent.alpha(select));
+            }
         } else if !inline {
             p.fill(row, radius, fg.fade(0.045));
+        }
+        if hover > 0. {
+            p.fill(row, radius, fg.fade(0.063 * hover));
         }
         let circle = Rect::from_center_size(vec2(row.min.x + 18.0, cy), Vec2::splat(18.0));
         if selected {
@@ -1653,22 +1684,32 @@ fn favorite_button(
     } else {
         Color::hex(0xA65A00)
     };
-    let ink = if favorite {
-        gold
-    } else {
-        ui.surface
-            .text_color()
-            .fade(if resp.hovered { 0.72 } else { 0.42 })
-    };
+    let amount = ui
+        .ctx
+        .animate_bool(id.with("amount"), favorite, Tuning::new(0.35, 0.63));
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("over"), resp.hovered, Tuning::SNAP);
+    let press = ui
+        .ctx
+        .animate_bool(id.with("press"), resp.held, Tuning::SNAP);
+    let ink = ui
+        .surface
+        .text_color()
+        .fade(0.40 + 0.29 * hover)
+        .lerp(gold, amount.clamp(0., 1.));
     if resp.hovered {
         ui.ctx.cursor = Cursor::Pointer;
-        let hover_fill = ui.ctx.theme.fill(gold.alpha(0.14));
+    }
+    if hover > 0. {
+        let hover_fill = ui.ctx.theme.fill(gold.alpha(0.14 * hover));
         ui.painter()
             .fill(rect.shrink(3.0), Corner::Capsule, hover_fill);
     }
+    let lift = (amount * (1. - amount)).max(0.);
     ui.painter().icon(
-        rect.center(),
-        if favorite { 23.0 } else { 20.0 },
+        rect.center() - vec2(0., 6. * lift),
+        19. + 4. * amount + 14. * lift - 2. * press,
         Icon::Star,
         ink,
     );

@@ -23,10 +23,14 @@ pub struct Theme {
     /// Lets small glass elements switch between light and dark with what is
     /// behind them.
     pub adaptive: bool,
+    /// Allow refractive lettering for explicit Painter::glass_text calls.
+    pub glass_text: bool,
     /// Makes glass nearly opaque.
     pub reduce_transparency: bool,
     /// Replaces bouncy springs with short, calm ones and turns off stretching.
     pub reduce_motion: bool,
+    /// Moves a local catchlight with the pointer on responsive controls.
+    pub pointer_light: bool,
     /// Strengthens outlines and edges.
     pub increase_contrast: bool,
 
@@ -63,8 +67,10 @@ impl Default for Theme {
             color_fills: true,
             glass_tint: Theme::DEFAULT_GLASS_TINT,
             adaptive: true,
+            glass_text: true,
             reduce_transparency: false,
             reduce_motion: false,
+            pointer_light: true,
             increase_contrast: false,
             regular: Material::REGULAR,
             clear: Material::CLEAR,
@@ -88,11 +94,7 @@ impl Theme {
     /// Returns `color` when colored fills are enabled; otherwise keeps its
     /// opacity and brightness but drops the hue.
     pub fn fill(&self, color: Color) -> Color {
-        if self.color_fills {
-            color
-        } else {
-            Color::gray(color.luma()).alpha(color.a)
-        }
+        if self.color_fills { color } else { Color::gray(color.luma()).alpha(color.a) }
     }
 
     /// How far the tint setting is past the default, from 0 to 1.

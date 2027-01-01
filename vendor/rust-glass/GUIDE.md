@@ -322,6 +322,11 @@ struct Form {
 fn form(ui: &mut Ui, f: &mut Form, color: &mut Color) {
     // Text
     ui.heading("Heading");
+    // Glass is opt-in for each text run. The layout and accessibility roles
+    // are preserved with ctx.theme.glass_text = false or high contrast.
+    ui.glass_heading("Overview");
+    ui.glass_text("North", TextStyle::new(26.).weight(Weight::Bold).tracking(-0.025),
+                  ui.surface.text_color());
     ui.subheading("Subheading");
     ui.label("Body text. Wraps at the width of the region.");
     ui.secondary("Less important");

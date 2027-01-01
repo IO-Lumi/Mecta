@@ -254,6 +254,12 @@ pub(crate) struct ImageUpload {
 pub struct Context {
     /// Input of the current frame.
     pub input: Input,
+    /// The actual adapter and graphics backend supplied by the host.
+    pub adapter: String,
+    /// Most recent shader validation failure, if any.
+    pub shader_error: Option<String>,
+    /// Enables additional per-frame resource accounting.
+    pub inspect: bool,
     /// Appearance and accessibility settings.
     pub theme: Theme,
     pub(crate) paint: Paint,
@@ -261,8 +267,18 @@ pub struct Context {
     pub text: TextEngine,
     /// Seconds since the app started.
     pub time: f64,
-    /// Seconds since the last frame, at most 1/24 so an idle gap does not
-    /// turn into one big animation step.
+    /// Visual clock, independent from input and service deadlines.
+    pub motion: crate::animation::Timeline,
+    /// Window frame limit, zero follows the display.
+    pub frame_limit: u16,
+    /// Whether this window is visible and able to present frames.
+    pub visible: bool,
+    pub(crate) freeze_motion: bool,
+    /// Last completed frame's moving scalar springs, while inspecting.
+    pub moving_springs: u32,
+    /// Layout allocations retained only while inspection is enabled.
+    pub layout_rects: Vec<Rect>,
+    /// Elapsed visual seconds. Long idle gaps count as one initial tick.
     pub dt: f32,
     /// Number of the current frame.
     pub frame: u64,
@@ -355,11 +371,20 @@ impl Context {
     /// Creates the state of a window with the default theme.
     pub fn new() -> Self {
         Self {
+            adapter: String::new(),
+            shader_error: None,
+            inspect: false,
             input: Input::new(),
             theme: Theme::default(),
             paint: Paint::default(),
             text: TextEngine::new(),
             time: 0.0,
+            motion: Default::default(),
+            frame_limit: 0,
+            visible: true,
+            freeze_motion: false,
+            moving_springs: 0,
+            layout_rects: Vec::new(),
             dt: 0.0,
             frame: 0,
             screen: Rect::default(),
@@ -414,7 +439,10 @@ impl Context {
         // Reduced motion means no motion at all: springs snap to their targets.
         crate::animation::set_reduce_motion(self.theme.reduce_motion);
         // A long idle gap must not turn into one huge animation step.
-        self.dt = ((time - self.time) as f32).clamp(0.0, 1.0 / 24.0);
+        self.dt =
+            self.motion.advance(if std::mem::take(&mut self.freeze_motion) { 0. } else { time - self.time });
+        crate::animation::start_counting(self.inspect);
+        self.layout_rects.clear();
         self.time = time;
         self.frame += 1;
         self.pixels_per_point = ppp;
@@ -560,9 +588,11 @@ impl Context {
         let d = &mut self.paint.data;
         d.clear = self.clear_color.to_array();
         d.light = [a.sin(), -a.cos()];
-        d.time = self.time as f32;
+        d.time = self.motion.time as f32;
+        self.moving_springs = crate::animation::spring_count();
         d.ppp = self.pixels_per_point;
         d.quality = self.quality;
+        d.inspect = self.inspect;
         if self.input.pending() || self.text.needs_rebuild() {
             self.repaint = true;
         }
@@ -570,6 +600,16 @@ impl Context {
         if self.text.take_grown() {
             self.relayout = true;
         }
+    }
+
+    /// Widget hit bounds for a local inspector. Includes only the clipped
+    /// part and deliberately exposes no labels, values, or text input.
+    pub fn hit_bounds(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.hits.iter().map(|h| h.rect)
+    }
+    /// Shared elements currently travelling between views.
+    pub fn moving_morphs(&self) -> usize {
+        self.morphs.values().filter(|m| m.moving && m.seen + 1 >= self.frame).count()
     }
 
     /// Asks for another frame as soon as possible. Call it every frame while
@@ -795,6 +835,11 @@ impl Context {
         Painter {
             paint: &mut self.paint,
             text: &mut self.text,
+            lens: &self.theme.lens,
+            solid_text: !self.theme.glass_text
+                || self.theme.increase_contrast
+                || self.theme.reduce_transparency
+                || self.quality == crate::Quality::Low,
             layer,
             clip,
             mask: 0,
@@ -1011,7 +1056,14 @@ impl Context {
         let a = self.backdrop(id, adaptive);
         glass.darkness = a.darkness;
         glass.shadow_boost = a.shadow_boost;
-        glass.stat_key = Some(id.0);
+        // Lift the diffusion over busy backdrops. A clear media lens
+        // stays clear, and static content can opt out of GPU probes.
+        if adaptive && self.theme.adaptive && glass.material.blur > 1.0 {
+            glass.material.blur *= 1.0 + a.shadow_boost * 0.34;
+        }
+        glass.stat_key = (adaptive && self.theme.adaptive
+            || glass.material.shadow > 0.0 && self.quality != crate::Quality::Low)
+            .then_some(id.0);
         a
     }
 
