@@ -395,6 +395,32 @@ impl<'a> Ui<'a> {
         out
     }
 
+    /// Stacks the widgets added in `f` in a column shifted vertically by
+    /// `offset` points, while advancing this layout by its unshifted height.
+    /// Use it to slide a group into place without moving what follows it.
+    pub fn translated<R>(&mut self, offset: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let id = self.next_id();
+        let prev = self.size_of(id);
+        let gap = if self.first { 0.0 } else { self.spacing };
+        let start = match self.dir {
+            Dir::Horizontal { row } => {
+                vec2(self.cursor.x + gap, self.max_rect.min.y + ((row - prev.y) * 0.5).max(0.0))
+            }
+            Dir::Vertical => self.cursor + vec2(0.0, gap),
+        };
+        let width = self.available_width();
+        let shift = vec2(0.0, offset);
+        let max = Rect { min: start + shift, max: self.max_rect.max + shift };
+        let mut ui = self.sub(id, max, Dir::Vertical);
+        let out = f(&mut ui);
+        let used = ui.content.size();
+        self.remember(id, used);
+        let align = std::mem::replace(&mut self.align, Align::Start);
+        self.allocate(vec2(width, used.y));
+        self.align = align;
+        out
+    }
+
     /// Stacks the widgets added in `f` in a column at most `max_width` points
     /// wide, centered in the available width. Use it for a readable column in
     /// a wide window; a [`ScrollArea`](crate::prelude::ScrollArea) around it
@@ -640,8 +666,7 @@ impl<'a> Ui<'a> {
         self.text_role(text, st, self.surface.text_color(), Role::Heading, true)
     }
 
-    /// Like [Self::styled_text], with a lens shaped by the glyphs. Small or
-    /// wrapped text falls back to solid ink without changing line breaks.
+    /// Like [Self::styled_text], with a lens shaped by each glyph. Preserves wrapping.
     pub fn glass_text(&mut self, text: &str, style: TextStyle, color: Color) -> Response {
         self.text_role(text, style, color, Role::Label, true)
     }

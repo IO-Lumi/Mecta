@@ -162,7 +162,11 @@ impl Studio {
                 self.count >= 2 && self.phase >= 1.
             }
             Egg::History => {
-                let entries = [("1.0", "Mecta"), ("1.2", "Infinity"), ("∞", "IO-Lumi")];
+                let entries = [
+                    ("1.0", "Mecta"),
+                    ("1.2", "Infinity"),
+                    ("1.2.1", "Fushiguro megumi"),
+                ];
                 for (j, (v, word)) in entries.iter().enumerate() {
                     let x = (j as f32 - 1.) * 135.;
                     let near = (p.x - x).abs() < 62.;

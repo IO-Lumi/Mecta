@@ -33,6 +33,7 @@ mod support;
 mod surprises;
 mod terminal;
 mod tray;
+mod updates;
 mod wallpaper;
 mod widgets;
 

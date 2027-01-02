@@ -48,10 +48,10 @@ path = "tests/interaction.rs"
 [dependencies.accesskit]
 version = "0.25.2"
 
-[dependencies.accesskit_winit]
+[target.'cfg(not(target_os = "android"))'.dependencies.accesskit_winit]
 version = "0.34.2"
 
-[dependencies.arboard]
+[target.'cfg(not(target_os = "android"))'.dependencies.arboard]
 version = "3"
 default-features = false
 
@@ -80,11 +80,16 @@ features = [
     "metal",
     "vulkan",
     "wgsl",
+    "gles",
 ]
 default-features = false
 
-[dependencies.winit]
+[target.'cfg(not(target_os = "android"))'.dependencies.winit]
 version = "0.30.13"
 
 [dependencies.zeno]
 version = "0.3.3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+raw-window-handle = "0.6"
+ndk = { version = "0.9", features = ["rwh_06"] }

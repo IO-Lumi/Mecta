@@ -53,6 +53,8 @@ pub enum Event {
     PointerDown,
     /// The primary button or a touch went up.
     PointerUp,
+    /// A touch was claimed by a scrolling gesture or cancelled by the host.
+    PointerCancel,
     /// The secondary button went down.
     SecondaryDown,
     /// The wheel or touchpad scrolled by this many points.
@@ -163,6 +165,13 @@ impl Input {
                         time - self.last_press < 0.35 && (p - self.press_origin).length() < 5.0;
                     self.last_press = if self.double_clicked { -10.0 } else { time };
                     self.press_origin = p;
+                }
+                Event::PointerCancel => {
+                    self.deferred_up = false;
+                    self.down = false;
+                    self.pressed = false;
+                    self.released = false;
+                    self.pointer = None;
                 }
                 Event::PointerUp => {
                     if self.pressed {

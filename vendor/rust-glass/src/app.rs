@@ -2,25 +2,32 @@
 //! to screen readers. Draws only when something changes; an idle window uses
 //! no CPU or GPU time.
 
-use std::collections::VecDeque;
-use std::io::Write as _;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
-use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key as WKey, NamedKey};
-use winit::window::Theme as WinitTheme;
-use winit::window::{CursorIcon, Window, WindowId};
-
-use crate::color::Color;
-use crate::context::{Context, Cursor, HostCommand, Waker};
-use crate::geometry::{Rect, vec2};
 pub use crate::gpu::{FrameStats, Quality};
-use crate::gpu::{Gpu, Renderer};
-use crate::input::{Event, Key, Modifiers};
+use crate::{color::Color, context::Context, input::Event};
+use std::collections::VecDeque;
+
+#[cfg(not(target_os = "android"))]
+use crate::{
+    context::{Cursor, HostCommand, Waker},
+    geometry::{Rect, vec2},
+    gpu::{Gpu, Renderer},
+    input::{Key, Modifiers},
+};
+#[cfg(not(target_os = "android"))]
+use std::{
+    io::Write as _,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+#[cfg(not(target_os = "android"))]
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalPosition, LogicalSize, PhysicalSize},
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::{Key as WKey, NamedKey},
+    window::{CursorIcon, Theme as WinitTheme, Window, WindowId},
+};
 
 /// Timings of recent frames, passed to [`App::update`].
 ///
@@ -104,6 +111,7 @@ pub trait App {
     /// Called once with the window, after it is created and before it is
     /// shown. It gives the platform handle for calls rust-glass does not make
     /// itself, through `winit::raw_window_handle::HasWindowHandle`.
+    #[cfg(not(target_os = "android"))]
     fn window_created(&mut self, _window: &winit::window::Window) {}
     /// Called on the main thread when a [`Waker`] wakes the app, even while
     /// the window is hidden. Use it for events that must work without a
@@ -166,12 +174,14 @@ impl Default for Options {
 }
 
 /// Events sent to the event loop from other threads.
+#[cfg(not(target_os = "android"))]
 #[derive(Debug)]
 pub(crate) enum HostEvent {
     Access(accesskit_winit::Event),
     Wake,
 }
 
+#[cfg(not(target_os = "android"))]
 impl From<accesskit_winit::Event> for HostEvent {
     fn from(e: accesskit_winit::Event) -> Self {
         HostEvent::Access(e)
@@ -179,12 +189,14 @@ impl From<accesskit_winit::Event> for HostEvent {
 }
 
 /// Writes frames to the file named by `RUST_GLASS_TRACE`.
+#[cfg(not(target_os = "android"))]
 struct Trace {
     out: std::io::BufWriter<std::fs::File>,
     /// First input since the last frame, and what it was.
     input: Option<(Instant, &'static str)>,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Trace {
     fn open() -> Option<Self> {
         let path = std::env::var_os("RUST_GLASS_TRACE")?;
@@ -223,6 +235,7 @@ pub(crate) fn run_ui(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 struct Live {
     window: Arc<Window>,
     gpu: Gpu,
@@ -235,6 +248,7 @@ struct Live {
     ime: Option<Rect>,
 }
 
+#[cfg(not(target_os = "android"))]
 struct Host<A: App> {
     app: A,
     ctx: Context,
@@ -265,6 +279,7 @@ struct Host<A: App> {
 /// # Errors
 ///
 /// Returns an error when the window or the GPU cannot be set up.
+#[cfg(not(target_os = "android"))]
 pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     let start = Instant::now();
     let el = EventLoop::<HostEvent>::with_user_event().build().map_err(|e| e.to_string())?;
@@ -297,6 +312,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl<A: App> Host<A> {
     fn create(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
         let o = &self.options;
@@ -565,6 +581,7 @@ impl<A: App> Host<A> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     fn user_event(&mut self, el: &ActiveEventLoop, ev: HostEvent) {
         use accesskit_winit::WindowEvent as W;
@@ -794,6 +811,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
 }
 
 /// Center the window on its monitor, smaller if it would not fit.
+#[cfg(not(target_os = "android"))]
 fn fit_on_screen(window: &Window) {
     let Some(m) = window.current_monitor().or_else(|| window.primary_monitor()) else { return };
     let (area, at) = (m.size(), m.position());
@@ -810,6 +828,7 @@ fn fit_on_screen(window: &Window) {
     window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
 }
 
+#[cfg(not(target_os = "android"))]
 fn open_url(u: &str) {
     if !(u.starts_with("https://") || u.starts_with("http://")) {
         return;

@@ -134,6 +134,7 @@ impl Timeline {
         self.rate = 0.;
         self.step = 1. / f32::from(hz.clamp(1, 360));
     }
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn step_pending(&self) -> bool {
         self.step > 0.
     }

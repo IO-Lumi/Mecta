@@ -119,13 +119,11 @@ fn spring_at(ctx: &mut Context, seconds: f32, tuning: Tuning) -> f32 {
 }
 
 /// Chrome only enters on window show. It remains stable while switching tabs.
-pub fn chrome(ctx: &mut Context, app: &crate::Mecta) -> f32 {
-    match app.launch_at {
-        Some(at) if app.state.prefs.effects.morph && !ctx.theme.reduce_motion => spring_at(
-            ctx,
-            (ctx.motion.time - at) as f32,
-            app.state.prefs.effects.spring(),
-        ),
+pub fn chrome(ctx: &mut Context, launch_at: Option<f64>, prefs: &UiPrefs) -> f32 {
+    match launch_at {
+        Some(at) if prefs.effects.morph && !ctx.theme.reduce_motion => {
+            spring_at(ctx, (ctx.motion.time - at) as f32, prefs.effects.spring())
+        }
         _ => 1.0,
     }
 }

@@ -895,6 +895,9 @@ pub struct Effects {
     pub show_details: bool,
     pub landscape: bool,
     pub atmosphere: bool,
+    /// Android: use Vulkan instead of the default OpenGL ES. Disabled
+    /// automatically if Vulkan fails to initialize.
+    pub vulkan: bool,
 }
 impl Default for Effects {
     fn default() -> Self {
@@ -928,6 +931,7 @@ impl Default for Effects {
             show_details: true,
             landscape: true,
             atmosphere: true,
+            vulkan: false,
         }
     }
 }

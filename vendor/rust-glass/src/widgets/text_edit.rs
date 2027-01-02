@@ -3,13 +3,14 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::accessibility::Role;
-use crate::animation::Tuning;
+use crate::animation::{Spring, Tuning};
 use crate::color::Color;
 use crate::context::{Cursor, HostCommand, Response, Sense};
 use crate::geometry::{Rect, vec2};
 use crate::icon::Icon;
 use crate::input::Key;
 use crate::material::{Corner, Glass};
+use crate::paint::TypedCluster;
 use crate::text::{TextLayout, TextStyle};
 use crate::ui::{Ui, Widget};
 
@@ -85,6 +86,8 @@ struct History {
     kind: Kind,
     at: f64,
     caret: usize,
+    // Render-only state, never copied into undo snapshots.
+    typing: Vec<TypedCluster>,
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -227,6 +230,7 @@ impl Widget for TextEdit<'_> {
         }
         // While an input method composes, keys belong to it.
         let preedit = if r.focused && !self.password { ui.ctx.input.preedit.clone() } else { None };
+        let mut inserted = None;
         if r.focused && preedit.is_none() {
             let keys = ui.ctx.input.keys.clone();
             let typed: String =
@@ -316,7 +320,11 @@ impl Widget for TextEdit<'_> {
             if !typed.is_empty() {
                 // A single character continues a run of typing; a space ends
                 // the word, so the next one starts a new step.
-                let one = typed.graphemes(true).count() == 1 && e.cursor == e.anchor;
+                let single = typed.graphemes(true).nth(1).is_none();
+                let one = single && e.cursor == e.anchor;
+                if single && !typed.chars().all(char::is_whitespace) {
+                    inserted = Some(e.range().0);
+                }
                 let kind = if one { Kind::Insert } else { Kind::Other };
                 hist.record(kind, self.text, &e, now);
                 e.replace(self.text, &typed);
@@ -389,8 +397,24 @@ impl Widget for TextEdit<'_> {
         if before != *self.text || hist.known.is_none() {
             hist.known = Some(self.text.clone());
         }
+        if !r.focused || composing.is_some() || ui.ctx.theme.reduce_motion || a != b {
+            hist.typing.clear();
+        } else {
+            if inserted.unwrap_or(e.cursor) != hist.caret || (before != *self.text && inserted.is_none()) {
+                hist.typing.clear();
+            }
+            hist.typing.retain_mut(|t| t.spring.step(0., Tuning::new(0.24, 0.62), ui.ctx.dt));
+            if let Some(start) = inserted.filter(|&start| start < e.cursor && !r.held) {
+                if hist.typing.len() == 6 {
+                    hist.typing.remove(0);
+                }
+                hist.typing.push(TypedCluster { bytes: to_shown(start)..caret, spring: Spring::new(1.) });
+            }
+            if !hist.typing.is_empty() && ui.ctx.motion.rate() > 0. {
+                ui.ctx.request_repaint();
+            }
+        }
         hist.caret = e.cursor;
-        ui.ctx.set(id.with("undo"), hist);
 
         let f = ui.ctx.animate_bool(id.with("f"), r.focused, Tuning::SMOOTH);
         let hov = ui.ctx.animate_bool(id.with("h"), r.hovered, Tuning::SNAP);
@@ -444,11 +468,12 @@ impl Widget for TextEdit<'_> {
         if shown.is_empty() && composing.is_none() {
             p.text(origin, &hint, s.tertiary_color());
         }
-        p.text(origin, &l, text_color);
+        p.typed_text(origin, &l, text_color, &hist.typing);
         if caret_on {
             let c = origin + vec2(cx, cy);
             p.fill(Rect { min: c + vec2(-1.0, 1.0), max: c + vec2(1.0, ch - 1.0) }, 1.0, fill_accent);
         }
+        ui.ctx.set(id.with("undo"), hist);
         ui.clip = old_clip;
         if let Some(i) = self.icon {
             let y = if multi { r.rect.min.y + 11.0 + line * 0.5 } else { r.rect.center().y };
@@ -465,6 +490,7 @@ impl Widget for TextEdit<'_> {
             if x.clicked {
                 let mut hist: History = ui.ctx.take(id.with("undo"));
                 hist.record(Kind::Other, self.text, &e, now);
+                hist.typing.clear();
                 self.text.clear();
                 hist.known = Some(String::new());
                 ui.ctx.set(id.with("undo"), hist);
@@ -534,6 +560,41 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_tracks_clusters_and_settles_without_delaying_edits() {
+        use crate::input::Event;
+        use crate::prelude::*;
+        let mut ctx = Context::new();
+        let mut value = String::new();
+        let mut tick = 0;
+        let mut frame = |event: &[Event], reduced: bool| {
+            tick += 1;
+            ctx.theme.reduce_motion = reduced;
+            ctx.begin_frame(vec2(400., 160.), 1., tick as f64 / 60., event);
+            let id =
+                region(&mut ctx, "test", rect(0., 0., 400., 160.), |ui| ui.add(TextEdit::new(&mut value)).id);
+            ctx.set_focus(Some(id));
+            let history: History = ctx.get(id.with("undo"));
+            ctx.end_frame();
+            history
+        };
+        frame(&[], false);
+        let a = frame(&[Event::Text("Ж".into())], false);
+        assert_eq!(a.known.as_deref(), Some("Ж"));
+        assert_eq!(a.typing[0].bytes, 0..2);
+        let b = frame(&[Event::Text("е\u{301}".into())], false);
+        assert_eq!(b.typing[1].bytes, 2..6);
+        assert!(b.typing[0].spring.value < b.typing[1].spring.value);
+        for _ in 0..36 {
+            frame(&[], false);
+        }
+        assert!(frame(&[], false).typing.is_empty());
+        assert!(frame(&[Event::Text("paste".into())], false).typing.is_empty());
+        assert!(frame(&[Event::Text("я".into())], true).typing.is_empty());
+        frame(&[Event::Text("б".into())], false);
+        assert!(frame(&[Event::Key(Key::Backspace)], false).typing.is_empty());
+    }
 
     #[test]
     fn grapheme_and_word_steps() {

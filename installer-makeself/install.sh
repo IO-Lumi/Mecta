@@ -4,7 +4,7 @@ set -Eeuo pipefail
 cd "$(dirname "$0")"
 BASE="$PWD"
 
-VERSION="1.2.0"
+VERSION="1.2.1"
 INSTALL_DIR="$HOME/.local/opt/Mecta"
 APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 

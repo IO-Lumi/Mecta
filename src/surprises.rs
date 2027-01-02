@@ -6,12 +6,19 @@ use crate::i18n::tr;
 use rust_glass::{input::Key, prelude::*};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+#[path = "surprises/games.rs"]
 mod games;
+#[path = "surprises/gestures.rs"]
 mod gestures;
+#[path = "surprises/painting.rs"]
 mod painting;
+#[path = "surprises/puzzles.rs"]
 mod puzzles;
+#[path = "surprises/sound.rs"]
 mod sound;
+#[path = "surprises/studio.rs"]
 mod studio;
+#[path = "surprises/theatre.rs"]
 mod theatre;
 use gestures::Action;
 use theatre::Scene;

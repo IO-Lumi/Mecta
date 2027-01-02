@@ -52,7 +52,7 @@ pub struct Gpu {
 impl Gpu {
     pub fn instance() -> wgpu::Instance {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::PRIMARY;
+        desc.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
         if cfg!(not(debug_assertions)) {
             desc.flags = wgpu::InstanceFlags::empty();
         }
@@ -170,7 +170,11 @@ impl AutoQuality {
         if ms > budget {
             self.under = 0;
             self.over += 1;
-            if self.over >= AUTO_OVER && self.step < 2 {
+            // Automatic quality stays at Reduced. The Low step replaces
+            // refractive lettering with solid glyphs, so letting Auto reach
+            // it silently removes the glass text on slower phones. Low is
+            // still available when the user chooses it explicitly.
+            if self.over >= AUTO_OVER && self.step < 1 {
                 self.step += 1;
                 self.over = 0;
                 return true;
@@ -592,7 +596,9 @@ const TILE: f32 = 8.0;
 struct Grid {
     w: usize,
     h: usize,
-    cells: Vec<[u8; 2]>,
+    // Text may share a backdrop with adjacent text in the same tile.
+    // Other glass must still see the letters, e.g. a moving tab lens.
+    cells: Vec<[u8; 3]>,
 }
 
 impl Grid {
@@ -600,32 +606,35 @@ impl Grid {
         self.w = (screen.x1 / TILE).ceil() as usize;
         self.h = (screen.y1 / TILE).ceil() as usize;
         self.cells.clear();
-        self.cells.resize(self.w * self.h, [0; 2]);
+        self.cells.resize(self.w * self.h, [0; 3]);
     }
     fn span(&self, r: &Px) -> (usize, usize, usize, usize) {
         let f = |v: f32, n: usize| ((v / TILE).max(0.0) as usize).min(n);
         let c = |v: f32, n: usize| ((v / TILE).ceil().max(0.0) as usize).min(n);
         (f(r.x0, self.w), f(r.y0, self.h), c(r.x1, self.w), c(r.y1, self.h))
     }
-    fn query(&self, r: &Px) -> (u8, u8) {
+    fn query(&self, r: &Px, text: bool) -> (u8, u8) {
         let (x0, y0, x1, y1) = self.span(r);
         let mut m = (0, 0);
         for y in y0..y1 {
             for c in &self.cells[y * self.w + x0..y * self.w + x1] {
-                m = (m.0.max(c[0]), m.1.max(c[1]));
+                m = (m.0.max(c[if text { 2 } else { 0 }]), m.1.max(c[1]));
             }
         }
         m
     }
-    fn mark(&mut self, r: &Px, v: u8) {
-        self.each(r, |c| c[0] = c[0].max(v));
+    fn mark(&mut self, r: &Px, v: u8, text: bool) {
+        self.each(r, |c| {
+            c[0] = c[0].max(v);
+            c[2] = c[2].max(v - u8::from(text));
+        });
     }
     fn shade(&mut self, r: &Px, v: u8) {
         if !r.empty() {
             self.each(r, |c| c[1] = c[1].max(v));
         }
     }
-    fn each(&mut self, r: &Px, f: impl Fn(&mut [u8; 2])) {
+    fn each(&mut self, r: &Px, f: impl Fn(&mut [u8; 3])) {
         let (x0, y0, x1, y1) = self.span(r);
         for y in y0..y1 {
             for c in &mut self.cells[y * self.w + x0..y * self.w + x1] {
@@ -1467,9 +1476,9 @@ impl Renderer {
                         if r.empty() {
                             continue;
                         }
-                        let (drawn, shade) = grid.query(&r);
+                        let (drawn, shade) = grid.query(&r, false);
                         let level = drawn.saturating_sub(1).max(shade);
-                        grid.mark(&r, level + 1);
+                        grid.mark(&r, level + 1, false);
                         grow(level as usize, passes, spare, pass_shapes);
                         let list = &mut pass_shapes[level as usize];
                         let at = list.len() as u32;
@@ -1490,13 +1499,14 @@ impl Renderer {
                     if b.empty() || drawn.empty() {
                         continue;
                     }
-                    let (drawn_level, shade) = grid.query(&b);
+                    let text = data.gshapes[g.shape_start as usize].glyph > 0.;
+                    let (drawn_level, shade) = grid.query(&b, text);
                     let level = drawn_level.max(shade).max(1).min(MAX_PASSES as u8 - 1);
                     // Later shapes stay on top of the visible part of the shadow.
                     let mut sh = body.grow(g.shadow_radius * 0.55);
                     sh.y1 += g.shadow_y;
                     grid.shade(&sh.intersect(&clip), level);
-                    grid.mark(&b, level + 1);
+                    grid.mark(&b, level + 1, text);
                     grow(level as usize, passes, spare, pass_shapes);
                     let pass = &mut passes[level as usize];
                     pass.items.push(Item::Glass(index));
@@ -1592,6 +1602,7 @@ impl Renderer {
         if self.quality == Quality::Auto { self.auto.step } else { self.quality.step() }
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn stats_pending(&self) -> bool {
         self.readbacks.iter().any(|r| r.state.load(Ordering::Acquire) != 0)
     }
@@ -1647,6 +1658,7 @@ impl Renderer {
         self.fields.error.take()
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn set_waker(&mut self, waker: Option<crate::Waker>) {
         self.fields.waker = waker;
     }
@@ -2086,7 +2098,13 @@ impl Renderer {
                             rp.set_bind_group(1, &lv.glass_group, &[]);
                         }
                         fs.draw_calls += 1;
-                        rp.draw(0..10, index..index + 1);
+                        let g = &data.glasses[index as usize];
+                        let vertices = if data.gshapes[g.shape_start as usize].glyph > 0. {
+                            6 * g.shape_count
+                        } else {
+                            10
+                        };
+                        rp.draw(0..vertices, index..index + 1);
                     }
                 }
             }
@@ -2233,6 +2251,11 @@ mod tests {
         // One slow frame is not enough.
         assert!(!q.feed(over) && !q.feed(over));
         assert!(q.feed(over));
+        assert_eq!(q.step, 1);
+        // Sustained slow frames do not disable refractive lettering.
+        for _ in 0..200 {
+            assert!(!q.feed(over));
+        }
         assert_eq!(q.step, 1);
         // A frame within the budget restarts the count.
         q.feed(over);

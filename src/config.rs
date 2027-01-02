@@ -350,21 +350,20 @@ fn xray_stream_settings(server: &Server) -> Result<Value, String> {
 }
 
 fn xray_settings(server: &Server) -> Result<Value, String> {
+    // Xray 26.12 removed the nested `settings.vnext` / `settings.servers`
+    // format for outbound proxies. Proxy credentials and endpoint are now
+    // flat fields directly under `settings`.
     match server.kind {
         ServerKind::Vless => {
-            let mut user = Map::new();
-            user.insert("id".into(), json!(server.uuid.trim()));
-            user.insert("encryption".into(), json!("none"));
+            let mut settings = Map::new();
+            settings.insert("address".into(), json!(server.host));
+            settings.insert("port".into(), json!(server.port));
+            settings.insert("id".into(), json!(server.uuid.trim()));
+            settings.insert("encryption".into(), json!("none"));
             if !server.flow.trim().is_empty() {
-                user.insert("flow".into(), json!(server.flow.trim()));
+                settings.insert("flow".into(), json!(server.flow.trim()));
             }
-            Ok(json!({
-                "vnext": [{
-                    "address": server.host,
-                    "port": server.port,
-                    "users": [Value::Object(user)]
-                }]
-            }))
+            Ok(Value::Object(settings))
         }
         ServerKind::Vmess => {
             let cipher = if server.security.trim().is_empty() {
@@ -373,31 +372,22 @@ fn xray_settings(server: &Server) -> Result<Value, String> {
                 server.security.trim()
             };
             Ok(json!({
-                "vnext": [{
-                    "address": server.host,
-                    "port": server.port,
-                    "users": [{
-                        "id": server.uuid.trim(),
-                        "alterId": server.alter_id,
-                        "security": cipher
-                    }]
-                }]
+                "address": server.host,
+                "port": server.port,
+                "id": server.uuid.trim(),
+                "security": cipher
             }))
         }
         ServerKind::Trojan => Ok(json!({
-            "servers": [{
-                "address": server.host,
-                "port": server.port,
-                "password": server.password
-            }]
+            "address": server.host,
+            "port": server.port,
+            "password": server.password
         })),
         ServerKind::Shadowsocks => Ok(json!({
-            "servers": [{
-                "address": server.host,
-                "port": server.port,
-                "method": server.method.trim(),
-                "password": server.password
-            }]
+            "address": server.host,
+            "port": server.port,
+            "method": server.method.trim(),
+            "password": server.password
         })),
         ServerKind::Hysteria2 => Err(tr(
             "Движок Xray не поддерживает Hysteria2. Выберите sing-box или другой сервер.",

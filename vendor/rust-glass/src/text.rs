@@ -107,6 +107,9 @@ impl TextStyle {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Glyph {
+    /// UTF-8 cluster, including all characters of a ligature.
+    pub start: usize,
+    pub end: usize,
     /// Pen position in points, relative to the layout origin. `y` is the baseline.
     pub pos: Vec2,
     font: fontdb::ID,
@@ -289,8 +292,11 @@ impl TextEngine {
             &["SF Mono", "Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"],
         )
         .unwrap_or_else(|| "monospace".into());
-        let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
-        let buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        // Do not shape an empty buffer here: fontdb loads no system fonts on
+        // Android and shaping would panic ("no default font found") before
+        // the app has a chance to add its own fonts in App::setup.
+        let buffer = Buffer::new_empty(Metrics::new(16.0, 20.0));
         Self {
             fonts,
             swash: SwashCache::new(),
@@ -418,6 +424,8 @@ impl TextEngine {
             let (mut start, mut end) = (usize::MAX, 0);
             for g in run.glyphs {
                 glyphs.push(Glyph {
+                    start: base + g.start,
+                    end: base + g.end,
                     pos: vec2(
                         (g.x + g.font_size * g.x_offset) / ppp,
                         (run.line_y + g.y - g.font_size * g.y_offset) / ppp,

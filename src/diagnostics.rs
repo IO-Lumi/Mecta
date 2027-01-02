@@ -15,6 +15,7 @@ use crate::{
 
 mod inspect;
 mod monitor;
+pub(crate) mod search;
 mod sensors;
 
 const SAMPLES: usize = 180;
@@ -202,6 +203,7 @@ impl Frames {
 /// Allocated only for the lifetime of a manually enabled diagnostic session.
 #[derive(Default)]
 pub(crate) struct Developer {
+    pub(crate) search: Option<search::Index>,
     frames: Frames,
     journal: Journal,
     sensors: Option<sensors::Sensors>,
@@ -230,6 +232,9 @@ pub(crate) fn begin(ctx: &mut Context, app: &mut Mecta, info: &FrameInfo) {
         return;
     };
     ctx.inspect = true;
+    if let Some(index) = &mut dev.search {
+        index.sync(&app.state.subscriptions);
+    }
     dev.frames.record(ctx.time, info);
     dev.inspector.shortcuts(ctx);
 }
@@ -273,6 +278,28 @@ pub(crate) fn settings(ui: &mut Ui, app: &mut Mecta) {
             }
         }
         if let Some(mut dev) = app.developer.take() {
+            ui.separator();
+            let mut threaded = dev.search.is_some();
+            settings_toggle(
+                ui,
+                tr("Многопоточность · бета", "Multithreading · Beta"),
+                if dev.search.as_ref().is_some_and(search::Index::failed) {
+                    tr(
+                        "Поток недоступен. Обычный поиск активен",
+                        "Worker unavailable. Using standard search",
+                    )
+                } else {
+                    tr(
+                        "Фоновый индекс поиска и сортировки от 256 серверов",
+                        "Background search and sort index for 256+ servers",
+                    )
+                },
+                &mut threaded,
+            );
+            if threaded != dev.search.is_some() {
+                dev.search = threaded.then(search::Index::default);
+                ui.ctx.request_repaint();
+            }
             ui.separator();
             let labels = [
                 tr("Кадры", "Frames"),

@@ -82,6 +82,7 @@ pub fn apply(ctx: &mut Context, prefs: &UiPrefs) {
     theme.blob = adapt(Material::BLOB);
     theme.blob_labels = adapt(Material::BLOB_LABELS);
     theme.glass_text = fx.glass_text;
+    theme.glass_labels = true;
     theme.body_size = fx.text_size;
     theme.caption_size = fx.text_size - 2.0;
     theme.pointer_light = fx.parallax && fx.highlights > 0. && fx.quality != 3;

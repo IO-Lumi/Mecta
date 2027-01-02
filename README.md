@@ -4,6 +4,14 @@
 
 Mecta is a native Rust desktop client for managing subscriptions, profiles and local sing-box or Xray sessions. It renders with Rust Glass and wgpu. The interface is available in Russian and English.
 
+## Mecta 1.2.1 · Fushiguro megumi
+
+Glass text now extends to buttons, navigation, lists, wrapped labels and editable text. A narrow edge reflection follows the letter contours. Move the pointer across a label to catch a brief shifting highlight. Reduced Motion keeps the reflection still. Turn off **Settings → Interface → Glass text** to restore solid text everywhere.
+
+New letters spring into place as you type. The cursor moves immediately. Multi-character pastes and input method composition stay still. Reduced Motion also disables the typing animation.
+
+**Settings → Interface → Advanced → Developer mode → Multithreading · Beta** prepares a search and alphabetical sort index in a background thread for lists of 256 or more servers. It is off by default and lasts for the current developer session. Search remains available while the index builds.
+
 ## Mecta 1.2.0 · Infinity
 
 - **Home and navigation.** The connection control, active server and searchable subscription list share one workspace. Hold a tab and drag across the dock or either sidebar to move the glass selection. The narrow sidebar keeps a square selection. Choose labels, text or icons under **Settings → Interface**.

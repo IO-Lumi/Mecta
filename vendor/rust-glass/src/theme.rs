@@ -25,6 +25,8 @@ pub struct Theme {
     pub adaptive: bool,
     /// Allow refractive lettering for explicit Painter::glass_text calls.
     pub glass_text: bool,
+    /// Also apply the lens to ordinary and scaled type. Icons retain their own material.
+    pub glass_labels: bool,
     /// Makes glass nearly opaque.
     pub reduce_transparency: bool,
     /// Replaces bouncy springs with short, calm ones and turns off stretching.
@@ -68,6 +70,7 @@ impl Default for Theme {
             glass_tint: Theme::DEFAULT_GLASS_TINT,
             adaptive: true,
             glass_text: true,
+            glass_labels: false,
             reduce_transparency: false,
             reduce_motion: false,
             pointer_light: true,

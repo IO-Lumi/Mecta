@@ -36,6 +36,8 @@
 #![warn(missing_docs)]
 
 pub mod accessibility;
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod animation;
 pub mod app;
 pub mod color;
@@ -57,7 +59,9 @@ pub mod widgets;
 #[doc = include_str!("../GUIDE.md")]
 pub mod guide {}
 
-pub use app::{App, FrameInfo, FrameStats, FrameTimes, Options, Quality, WindowIcon, run};
+#[cfg(not(target_os = "android"))]
+pub use app::run;
+pub use app::{App, FrameInfo, FrameStats, FrameTimes, Options, Quality, WindowIcon};
 pub use color::Color;
 pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
@@ -67,11 +71,14 @@ pub use paint::{ImageId, Painter, ProceduralImage};
 pub use theme::{Surface, Theme};
 pub use ui::{Ui, Widget};
 /// The windowing library rust-glass runs on, for [`App::window_created`].
+#[cfg(not(target_os = "android"))]
 pub use winit;
 
 /// Everything an app usually needs: `use rust_glass::prelude::*;`
 pub mod prelude {
     pub use crate::animation::{Spring, Tuning};
+    #[cfg(not(target_os = "android"))]
+    pub use crate::run;
     pub use crate::text::{TextAlign, TextStyle, Weight};
     pub use crate::ui::Align;
     pub use crate::widgets::button::{Button, ButtonGroup, ButtonKind, ButtonSize, SplitButton};
@@ -94,7 +101,6 @@ pub mod prelude {
     pub use crate::widgets::window::Window;
     pub use crate::{
         App, Color, Context, Corner, FrameInfo, Glass, GlassShape, Icon, Id, ImageId, Material, Options,
-        Order, ProceduralImage, Quality, Rect, Response, Sense, Surface, Theme, Ui, Vec2, Widget, rect, run,
-        vec2,
+        Order, ProceduralImage, Quality, Rect, Response, Sense, Surface, Theme, Ui, Vec2, Widget, rect, vec2,
     };
 }

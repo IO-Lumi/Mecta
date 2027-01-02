@@ -191,11 +191,15 @@ pub(crate) struct Paint {
     pub glass_tint: f32,
     pub reduce_transparency: bool,
     pub increase_contrast: bool,
+    pub text_light: Option<(Vec2, f32)>,
+    pub text_active: bool,
 }
 
 impl Paint {
     pub fn begin(&mut self, ppp: f32) {
         self.ppp = ppp;
+        self.text_light = None;
+        self.text_active = false;
         for l in &mut self.layers {
             l.shapes.clear();
             l.glasses.clear();
@@ -282,6 +286,7 @@ pub struct Painter<'a> {
     pub(crate) text: &'a mut TextEngine,
     pub(crate) lens: &'a Material,
     pub(crate) solid_text: bool,
+    pub(crate) glass_labels: bool,
     /// The layer painted into.
     pub layer: usize,
     /// Nothing is painted outside this rectangle.
@@ -305,6 +310,12 @@ pub struct Feather {
     pub right: f32,
     /// Fade at the bottom edge.
     pub bottom: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TypedCluster {
+    pub bytes: std::ops::Range<usize>,
+    pub spring: crate::animation::Spring,
 }
 
 impl Painter<'_> {
@@ -537,68 +548,85 @@ impl Painter<'_> {
         self.text_scaled(position, layout, color, 1.0, position);
     }
 
-    /// Refractive display lettering. A short run shares one backdrop capture.
-    /// Small print, long runs, colour glyphs and accessibility modes use solid ink.
+    /// Refractive lettering with the same metrics, wrapping and subpixel
+    /// placement as regular text. Colour sprites keep their original ink.
     pub fn glass_text(&mut self, position: Vec2, layout: &Rc<TextLayout>, color: Color) {
-        let opacity = color.a * self.opacity;
-        if self.hidden || opacity <= 0.002 {
+        self.draw_text(position, layout, color, (1., position), true, &[]);
+    }
+
+    /// Round pen strokes for vector lettering. The whole path uses one backdrop.
+    pub fn glass_script(
+        &mut self,
+        segments: impl IntoIterator<Item = (Vec2, Vec2)>,
+        width: f32,
+        color: Color,
+    ) {
+        if self.hidden || color.a * self.opacity <= 0.002 || width <= 0. {
             return;
         }
-        if self.solid_text
-            || layout.font_size < 19.
-            || layout.glyphs.len() > 40
-            || layout.size.y > layout.font_size * 1.6
-        {
-            return self.text(position, layout, color);
-        }
-        let ppp = self.paint.ppp;
         let start = self.paint.data.gshapes.len();
-        let mut lo = Vec2::splat(f32::MAX);
-        let mut hi = Vec2::splat(f32::MIN);
-        let near = self.clip.expand(layout.font_size * 1.5);
-        for g in &layout.glyphs {
-            if !near.contains(position + g.pos) {
+        let ppp = self.paint.ppp;
+        let radius = width * ppp * 0.5;
+        for (a, b) in segments {
+            if self.solid_text {
+                self.line(a, b, width, color);
                 continue;
             }
-            let mut at = (position + g.pos) * ppp;
-            at.y = at.y.round();
-            let Some((e, origin)) = self.text.glyph(g, layout.font_size * ppp, at) else { continue };
-            if e.color {
-                self.paint.data.gshapes.truncate(start);
-                return self.text(position, layout, color);
-            }
-            let min = origin + e.offset;
-            let center = min + e.size * 0.5;
-            lo = lo.min(min);
-            hi = hi.max(min + e.size);
-            // Store texel coordinates: allocating later glyphs can grow the atlas.
+            let a = a * ppp;
+            let b = b * ppp;
+            let mid = (a + b) * 0.5;
+            let size = (a.max(b) - a.min(b)) * 0.5 + Vec2::splat(radius + 1.);
             self.paint.data.gshapes.push(GShapeInst {
-                center: [center.x, center.y],
-                half: [e.size.x * 0.5, e.size.y * 0.5],
-                glyph: 1.,
-                tint: e.uv.map(|v| v * self.text.atlas_size as f32),
+                center: [mid.x, mid.y],
+                half: [size.x, size.y],
+                radius: [radius, width * ppp * 5.],
+                glyph: 2.,
+                tint: [a.x, a.y, b.x, b.y],
                 ..GShapeInst::zeroed()
             });
         }
-        let count = self.paint.data.gshapes.len() - start;
-        if count == 0 {
+        self.finish_letters(start, color, width * 5.);
+    }
+
+    fn finish_letters(&mut self, start: usize, color: Color, size: f32) {
+        let run = &self.paint.data.gshapes[start..];
+        if run.is_empty() {
             return;
         }
-        let inst = GlassInst {
+        let mut lo = Vec2::splat(f32::MAX);
+        let mut hi = Vec2::splat(f32::MIN);
+        for glyph in run {
+            let at = vec2(glyph.center[0], glyph.center[1]);
+            let half = vec2(glyph.half[0], glyph.half[1]);
+            lo = lo.min(at - half);
+            hi = hi.max(at + half);
+        }
+        let ppp = self.paint.ppp;
+        let mut inst = GlassInst {
             bounds: [lo.x, lo.y, hi.x, hi.y],
             clip: self.px(self.clip),
             tint: color.to_array(),
             shape_start: start as u32,
-            shape_count: count as u32,
+            shape_count: run.len() as u32,
             mask: self.mask,
-            opacity,
+            opacity: color.a * self.opacity,
             magnify: 1.,
-            inner_amount: (layout.font_size * 0.22).min(10.)
+            inner_amount: (size * 0.24).min(10.)
                 * ppp
                 * (self.lens.refraction / Material::LENS.refraction).clamp(0., 2.),
             rim: self.lens.rim.clamp(0., 2.),
             ..GlassInst::zeroed()
         };
+        let reach = (size * 2.9).clamp(47., 108.) * ppp;
+        if let Some((point, energy)) = self.paint.text_light
+            && inst.rim > 0.
+            && (point - point.max(lo).min(hi)).length() < reach
+        {
+            inst.glow_pos = [point.x, point.y];
+            inst.glow_radius = reach;
+            inst.glow = energy;
+            self.paint.text_active = true;
+        }
         self.push_glass(inst, None);
     }
 
@@ -612,7 +640,24 @@ impl Painter<'_> {
         scale: f32,
         origin: Vec2,
     ) {
-        let (pos, l, c, about) = (position, layout, color, origin);
+        self.draw_text(position, layout, color, (scale, origin), self.glass_labels, &[]);
+    }
+
+    pub(crate) fn typed_text(&mut self, pos: Vec2, l: &Rc<TextLayout>, c: Color, typing: &[TypedCluster]) {
+        self.draw_text(pos, l, c, (1., pos), self.glass_labels, typing);
+    }
+
+    fn draw_text(
+        &mut self,
+        pos: Vec2,
+        l: &Rc<TextLayout>,
+        c: Color,
+        (scale, about): (f32, Vec2),
+        glass: bool,
+        typing: &[TypedCluster],
+    ) {
+        let glass = glass && !self.solid_text;
+        let mut start = self.paint.data.gshapes.len();
         if self.hidden || c.a * self.opacity <= 0.002 {
             return;
         }
@@ -645,13 +690,54 @@ impl Painter<'_> {
             rest.y = rest.y.round();
             let at = if moving { about_px + (rest - about_px) * scale } else { rest };
             let Some((e, o)) = self.text.glyph(g, px, at) else { continue };
-            let min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
-            let max = min + e.size * residual;
+            let mut min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
+            let mut max = min + e.size * residual;
+            // Keep rasterization, selection and caret at rest. The latest
+            // input owns the entire shaped cluster (including ligatures).
+            let mut baseline = at.y;
+            if let Some(t) = typing.iter().rev().find(|t| t.bytes.start < g.end && g.start < t.bytes.end) {
+                let amount = t.spring.value;
+                let pivot = vec2((min.x + max.x) * 0.5, at.y);
+                let lift = vec2(0., want * 0.16 * amount);
+                let size = 1. - 0.14 * amount;
+                min = pivot + (min - pivot) * size + lift;
+                max = pivot + (max - pivot) * size + lift;
+                baseline += lift.y;
+            }
+            if glass && !e.color {
+                if max.x <= clip.min.x * ppp
+                    || min.x >= clip.max.x * ppp
+                    || max.y <= clip.min.y * ppp
+                    || min.y >= clip.max.y * ppp
+                {
+                    continue;
+                }
+                let center = (min + max) * 0.5;
+                let half = (max - min) * 0.5;
+                // Atlas texels survive atlas growth. Store the baseline for
+                // continuous highlights across letters with different heights.
+                self.paint.data.gshapes.push(GShapeInst {
+                    center: [center.x, center.y],
+                    half: [half.x, half.y],
+                    radius: [baseline, want],
+                    glyph: 1.,
+                    tint: e.uv.map(|v| v * self.text.atlas_size as f32),
+                    ..GShapeInst::zeroed()
+                });
+                continue;
+            }
+            if glass {
+                self.finish_letters(start, c, want / ppp);
+                start = self.paint.data.gshapes.len();
+            }
             let mut s = self.base(Rect::default(), c);
             s.rect = [min.x, min.y, max.x, max.y];
             s.uv = e.uv;
             s.kind = if e.color { SPRITE } else { GLYPH };
             self.push(s, ANY_IMAGE);
+        }
+        if glass {
+            self.finish_letters(start, c, want / ppp);
         }
     }
 

@@ -79,6 +79,7 @@ struct VOut {
     @builtin(position) pos: vec4f,
     @location(0) p: vec2f,
     @location(1) @interpolate(flat) i: u32,
+    @location(2) @interpolate(flat) letter: u32,
 };
 
 // Ten vertices: a quad over the element, or, when its inside is drawn at
@@ -89,7 +90,14 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     let lo = max(g.bounds.xy, g.clip.xy);
     let hi = min(g.bounds.zw, g.clip.zw);
     var o: VOut;
-    if (g.interior.z > g.interior.x) {
+    if (gshapes[g.shape_start].glyph > 0.) {
+        // One triangle strip per run. Duplicate the first and last vertex
+        // of each quad so that adjoining quads have no connecting pixels.
+        o.letter = g.shape_start + vi / 6u;
+        let s = gshapes[o.letter];
+        let corner = quad_corner(clamp(vi % 6u, 1u, 4u) - 1u);
+        o.p = s.center + (2. * corner - 1.) * s.half;
+    } else if (g.interior.z > g.interior.x) {
         // Corners in turn, top left, top right, bottom right, bottom left,
         // each outside then inside, back to the first.
         let k = (vi / 2u) % 4u;
@@ -254,53 +262,105 @@ fn vs_half(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return o;
 }
 
-// Read exactly the texels of one glyph. Neighbours may belong to a
-// different run, so the bevel has zero coverage outside this rectangle.
-fn ink(q: vec2i, box: vec4i) -> f32 {
-    if (any(q < box.xy) || any(q >= box.zw)) { return 0.; }
-    return textureLoad(glyph_atlas, q, 0).r;
+// Pixel centres are expressed in atlas texels. The one-pixel transparent
+// gutter lets a moving glyph interpolate smoothly at fractional scale.
+fn ink(q: vec2f, box: vec4f, inv: vec2f) -> f32 {
+    if (any(q < box.xy - 0.5) || any(q > box.zw + 0.5)) { return 0.; }
+    return textureSampleLevel(glyph_atlas, samp, q * inv, 0.).r;
 }
 
-fn lettering(g: Glass, p: vec2f) -> vec4f {
-    var coverage = 0.;
-    var normal = vec2f(0.);
-    let step_px = max(1, i32(round(G.ppp)));
-    let dx = vec2i(step_px, 0);
-    let dy = vec2i(0, step_px);
-    for (var i = 0u; i < g.shape_count; i++) {
-        let s = gshapes[g.shape_start + i];
-        let local = p - s.center + s.half;
-        if (any(local < vec2f(0.)) || any(local >= 2. * s.half)) { continue; }
-        let box = vec4i(s.tint);
-        let q = box.xy + vec2i(local);
-        let a = ink(q, box);
-        if (a <= coverage) { continue; }
-        coverage = a;
-        if (G.quality < 1.5) {
-            normal = vec2f(ink(q - dx, box) - ink(q + dx, box),
-                           ink(q - dy, box) - ink(q + dy, box));
+fn pen_offset(p: vec2f, ends: vec4f) -> vec2f {
+    let ab = ends.zw - ends.xy;
+    let u = clamp(dot(p - ends.xy, ab) / max(dot(ab, ab), 0.00001), 0., 1.);
+    return p - (ends.xy + u * ab);
+}
+
+fn lettering(g: Glass, index: u32, p: vec2f) -> vec4f {
+    let s = gshapes[index];
+    let em = max(s.radius.y, 1.);
+    let display = smoothstep(13., 31., em / G.ppp);
+    var n: vec2f;
+    var alpha: f32;
+    var t: f32;
+    if (s.glyph > 1.5) {
+        // A joint belongs to its nearest segment. Repeated blending of
+        // rounded caps would leave bright stripes along the handwriting.
+        let v = pen_offset(p, s.tint);
+        let distance2 = dot(v, v);
+        let radius = max(0.1, s.radius.x);
+        if (distance2 > (radius + 1.) * (radius + 1.)) { return vec4f(0.); }
+        for (var j = max(index, g.shape_start + 1u) - 1u; j <= min(index + 1u, g.shape_start + g.shape_count - 1u); j++) {
+            if (j == index) { continue; }
+            let other = pen_offset(p, gshapes[j].tint);
+            let other2 = dot(other, other);
+            if (other2 < distance2 || (other2 == distance2 && j < index)) { return vec4f(0.); }
         }
+        alpha = g.opacity * edge_aa(length(v) - radius);
+        n = v / radius;
+        t = 0.5 + n.y * 0.5;
+    } else {
+        let box = s.tint;
+        let q = mix(box.xy, box.zw, (p - s.center) / (s.half * 2.) + 0.5);
+        let inv = 1. / vec2f(textureDimensions(glyph_atlas));
+        alpha = ink(q, box, inv) * g.opacity;
+        if (alpha <= 0.) { return vec4f(0.); }
+        let d = clamp(em * 0.064, 0.82, 2.5 * G.ppp);
+        let dx = vec2f(d, 0.);
+        let dy = vec2f(0., d);
+        let grad = vec2f(ink(q - dx, box, inv) - ink(q + dx, box, inv),
+                         ink(q - dy, box, inv) - ink(q + dy, box, inv));
+        n = grad * inverseSqrt(0.23 + dot(grad, grad));
+        t = clamp(1. + (p.y - s.radius.x) / (em * 0.74), 0., 1.);
     }
-    let alpha = coverage * g.opacity;
-    if (alpha == 0. || G.quality > 1.5) { return vec4f(g.tint.rgb * alpha, alpha); }
-    let t = (p.y - g.bounds.y) / max(g.bounds.w - g.bounds.y, 1.);
-    let n = normal * inverseSqrt(0.45 + dot(normal, normal));
-    let ray = p - (n * 0.76 + vec2f(0., (t - 0.5) * 0.42)) * g.inner_amount;
-    let uv = clamp(ray, vec2f(0.5), G.size - 0.5) / G.tex_size;
-    let transmitted = textureSampleLevel(backdrop, samp, uv, 0.).rgb;
-    let shine = dot(n, G.light);
-    let light_ink = smoothstep(0.3, 0.7, dot(g.tint.rgb, vec3f(0.21, 0.72, 0.07)));
-    // A broad sky reflection above a darker waist, with light returning
-    // through the foot of the stroke. Rotate the reflection with the light.
-    let x = (p.x - g.bounds.x) / max(g.bounds.z - g.bounds.x, 1.) - 0.5;
-    let horizon = t + x * 0.32 * G.light.x;
-    let silver = 0.67 + 0.23 * (1. - smoothstep(0.06, 0.57, horizon))
-                      + 0.20 * smoothstep(0.56, 1., horizon);
-    let body = mix(transmitted, g.tint.rgb, mix(0.84, silver, light_ink));
-    let bevel = 0.91 * smoothstep(0.03, 0.81, shine) + 0.52 * smoothstep(0.65, 0.82, -shine);
-    let highlight = min(1., g.rim * bevel);
-    let rgb = mix(body * (1. + 0.16 * min(shine, 0.)), vec3f(0.94, 0.98, 1.), highlight * mix(0.18, 1., light_ink));
-    return vec4f(rgb * alpha, alpha);
+    if (alpha <= 0. || G.quality > 1.5) { return vec4f(g.tint.rgb * alpha, alpha); }
+
+    let edge = min(1., dot(n,n));
+    // Convex face and a tighter lip. Cap all displacements within the area
+    // reserved by glass_reach so a lens never sees stale backdrop texels.
+    let v = (p - g.glow_pos) / max(g.glow_radius, 1.);
+    let reach = g.glow * (1. - smoothstep(0.0, 1., dot(v,v)));
+    let local = select((p - s.center) / max(s.half, vec2f(1.)), n, s.glyph > 1.5);
+    let bend = n * (0.32 + 0.53 * edge) + local * 0.22 + v * (1.15 * reach);
+    let offset = bend * inverseSqrt(max(1., dot(bend,bend))) * g.inner_amount;
+    let ray = clamp(p - offset, vec2f(0.5), G.size - 0.5);
+    var behind = textureSampleLevel(backdrop, samp, ray / G.tex_size, 0.).rgb;
+    if (display > 0.2 && G.quality < 0.5) {
+        let split = offset * 0.067 * edge;
+        behind.r = textureSampleLevel(backdrop, samp, clamp(ray - split, vec2f(0.5), G.size - 0.5) / G.tex_size, 0.).r;
+        behind.b = textureSampleLevel(backdrop, samp, clamp(ray + split, vec2f(0.5), G.size - 0.5) / G.tex_size, 0.).b;
+    }
+
+    // The upper bevel catches the key light. A finer return reflection
+    // runs along the far edge. Keep dark ink and accent hues identifiable.
+    let key = normalize(G.light + vec2f(-0.43, -0.07));
+    let facing = dot(n, key);
+    let gleam = smoothstep(0.06, 0.88, facing);
+    let return_light = smoothstep(0.45, 0.89, -facing);
+    let light = smoothstep(0.21, 0.77, luma(g.tint.rgb));
+    let rise = 1. - smoothstep(0.03, 0.56, t);
+    let foot = smoothstep(0.58, 1., t);
+    let face = 1. - 0.62 * rise - 0.54 * foot;
+    let transmission = mix(0.14, 0.40, display) * mix(0.56, 1., light);
+    var body = mix(g.tint.rgb, behind, transmission * face);
+    let rim = clamp(gleam + 0.58 * return_light + 0.11 * edge, 0., 1.);
+    let reflectance = mix(0.14, 0.88, light) * mix(0.66, 1., display);
+    let pearl = mix(g.tint.rgb, vec3f(0.96, 0.99, 1.), 0.78);
+    body = mix(body, pearl, min(1., g.rim * rim * reflectance));
+    body *= 1. - 0.12 * display * max(-facing, 0.) * (1. - return_light);
+
+    // A small moving spectrum inside the stroke, never outside the alpha mask.
+    if (g.glow > 0.) {
+        let phase = v.x + v.y * 0.32 - n.x * 0.065;
+        let band = exp2(-48. * phase * phase);
+        let glint = exp2(-330. * phase * phase);
+        let prism = mix(vec3f(0.43,0.87,1.), vec3f(1.,0.74,0.96), smoothstep(-0.14,0.12,phase));
+        let intensity = clamp(reach * g.rim, 0., 1.);
+        let reflection = mix(prism, vec3f(1.), glint);
+        let strength = mix(0.18,0.72,light) * mix(0.65,1.,display);
+        body = mix(body, reflection, intensity * strength * band * (0.50 + edge * 0.60));
+        body += intensity * glint * (0.035 + 0.16 * edge) * (0.35 + light * 0.65);
+    }
+    return vec4f(clamp(body, vec3f(0.), vec3f(1.)) * alpha, alpha);
 }
 
 @fragment
@@ -313,7 +373,7 @@ fn fs(in: VOut) -> @location(0) vec4f {
     let g = glasses[in.i];
     let p = in.p;
     let clip = mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
-    if (gshapes[g.shape_start].glyph > 0.) { return lettering(g, p) * clip; }
+    if (gshapes[g.shape_start].glyph > 0.) { return lettering(g, in.letter, p) * clip; }
     return shade(g, p) * clip;
 }
 

@@ -1,0 +1,6 @@
+/target/
+/shared/target/
+*.p12
+*.jks
+*.keystore
+*.apk

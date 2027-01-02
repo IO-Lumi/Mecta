@@ -362,6 +362,7 @@ pub(crate) fn tree(
 
 /// Translate a request from AccessKit. Returns `None` for actions no widget
 /// handles.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn from_accesskit(req: &accesskit::ActionRequest) -> Option<(Id, Action)> {
     use accesskit::{Action as A, ActionData as D};
     let id = Id(req.target_node.0);

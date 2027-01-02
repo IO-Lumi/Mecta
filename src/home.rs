@@ -1210,7 +1210,12 @@ fn expanded(ui: &mut Ui, area: Rect, app: &mut Mecta) {
         reset = true;
     }
     if !picker.valid {
-        picker.rebuild(&app.state.subscriptions, order, &app.timings);
+        picker.rebuild(
+            &app.state.subscriptions,
+            order,
+            &app.timings,
+            app.developer.as_ref().and_then(|dev| dev.search.as_ref()),
+        );
     }
     let mut toggle = None;
     let mut edit = None;
@@ -1514,7 +1519,13 @@ impl Picker {
             self.query.trim().is_empty() && self.options.2 && self.initial_active != Some(id)
         })
     }
-    fn rebuild(&mut self, subs: &[Subscription], order: usize, timings: &crate::latency::Timings) {
+    fn rebuild(
+        &mut self,
+        subs: &[Subscription],
+        order: usize,
+        timings: &crate::latency::Timings,
+        index: Option<&crate::diagnostics::search::Index>,
+    ) {
         self.rows.clear();
         self.groups = 0;
         let needle = self.query.trim().to_lowercase();
@@ -1526,19 +1537,35 @@ impl Picker {
                 self.groups += 1;
                 continue;
             }
-            for (j, server) in sub.servers.iter().enumerate() {
-                if all
-                    || server.name.to_lowercase().contains(&needle)
-                    || server.host.to_lowercase().contains(&needle)
-                    || server.kind.label().to_lowercase().contains(&needle)
-                {
-                    self.rows.push((i, Some(j)));
+            let cached = index.and_then(|idx| idx.group(i, &sub.servers));
+            if let Some(group) = cached {
+                let mut add = |j: usize| {
+                    if all || group.matches(j, &sub.servers[j], &needle) {
+                        self.rows.push((i, Some(j)));
+                    }
+                };
+                if order == 1 {
+                    group.alphabetical.iter().copied().for_each(add);
+                } else {
+                    for j in 0..sub.servers.len() {
+                        add(j);
+                    }
+                }
+            } else {
+                for (j, server) in sub.servers.iter().enumerate() {
+                    if all
+                        || server.name.to_lowercase().contains(&needle)
+                        || server.host.to_lowercase().contains(&needle)
+                        || server.kind.label().to_lowercase().contains(&needle)
+                    {
+                        self.rows.push((i, Some(j)));
+                    }
                 }
             }
             // Sort each subscription independently, and only on a cache miss.
             let rows = &mut self.rows[start + 1..];
             match order {
-                1 => rows.sort_by_cached_key(|&(_, j)| {
+                1 if cached.is_none() => rows.sort_by_cached_key(|&(_, j)| {
                     server_name_without_country(&sub.servers[j.unwrap()].name).to_lowercase()
                 }),
                 2 => rows.sort_by_key(|&(_, j)| {
@@ -1678,7 +1705,12 @@ pub fn server_sheet(
             picker.invalidate();
         }
         if !picker.valid {
-            picker.rebuild(&app.state.subscriptions, order, &app.timings);
+            picker.rebuild(
+                &app.state.subscriptions,
+                order,
+                &app.timings,
+                app.developer.as_ref().and_then(|dev| dev.search.as_ref()),
+            );
             rust_glass::widgets::scroll::set_scroll_offset(ui, "server-sheet-scroll", Vec2::ZERO);
         }
         let count = picker.rows.len() - picker.groups;
@@ -2643,4 +2675,56 @@ pub fn editor_sheet(ctx: &mut Context, open: &mut bool, editor: &mut Editor) -> 
         *open = false;
     }
     outcome
+}
+
+#[test]
+fn threaded_picker_matches_standard_and_rejects_stale_profiles() {
+    use crate::{diagnostics::search::Index, state::Server};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    let mut subs = vec![Subscription {
+        id: 1,
+        name: "Group".into(),
+        url: String::new(),
+        servers: Arc::new(
+            (0..1024)
+                .map(|id| Server {
+                    id,
+                    name: format!("🇫🇷 Париж {}", id % 37),
+                    host: format!("Example-{id}.test"),
+                    ..Default::default()
+                })
+                .collect(),
+        ),
+        favorites: [2, 10, 78].into(),
+        selected_server: None,
+        size: TileSize::Small,
+    }];
+    let mut index = Index::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while index.group(0, &subs[0].servers).is_none() {
+        index.sync(&subs);
+        assert!(Instant::now() < deadline && !index.failed());
+        std::thread::yield_now();
+    }
+    let timings = crate::latency::Timings::default();
+    for query in ["", "GROUP", "пАрИЖ 2", "VLESS", "eXaMple-19", "missing"] {
+        for order in 0..3 {
+            let mut picker = Picker {
+                query: query.into(),
+                options: (order, true, false),
+                ..Default::default()
+            };
+            picker.rebuild(&subs, order, &timings, None);
+            let expected = picker.rows.clone();
+            picker.rebuild(&subs, order, &timings, Some(&index));
+            assert_eq!(picker.rows, expected);
+        }
+    }
+    Arc::make_mut(&mut subs[0].servers).truncate(1);
+    assert!(index.group(0, &subs[0].servers).is_none());
+    index.sync(&subs);
+    assert!(index.group(0, &subs[0].servers).is_none());
 }

@@ -328,6 +328,8 @@ pub struct Context {
     repaint: bool,
     relayout: bool,
     light: Spring,
+    text_light: Spring2d,
+    text_pulse: f64,
     tilt: Vec2,
     scroll_energy: f32,
     toasts: Vec<crate::widgets::toast::ToastState>,
@@ -419,6 +421,8 @@ impl Context {
             repaint: false,
             relayout: false,
             light: Spring::default(),
+            text_light: Spring2d::default(),
+            text_pulse: f64::NEG_INFINITY,
             tilt: Vec2::ZERO,
             scroll_energy: 0.0,
             toasts: Vec::new(),
@@ -455,6 +459,9 @@ impl Context {
         self.ime_area = None;
         self.reveal_rect = None;
         self.input.begin(events, time);
+        if events.iter().any(|e| matches!(e, Event::PointerCancel)) {
+            self.active = None;
+        }
         self.access.nodes.clear();
         self.access.requests.clear();
         for e in events {
@@ -463,6 +470,28 @@ impl Context {
             }
         }
         self.paint.begin(ppp);
+        // A short caustic follows the pointer, then runs out of energy.
+        // Only a visible text run within its reach can schedule another frame.
+        if self.theme.pointer_light
+            && !self.theme.reduce_motion
+            && self.visible
+            && let Some(p) = self.input.pointer
+        {
+            if self.input.delta != Vec2::ZERO || self.input.pressed {
+                self.text_pulse = self.motion.time;
+            }
+            let phase = ((self.motion.time - self.text_pulse) / 0.64) as f32;
+            if phase < 1. {
+                self.text_light.step_within(p, Tuning::new(0.13, 0.95), self.dt, 0.1);
+                let center = self.text_light.value() + vec2(phase * phase * 64., 0.);
+                self.paint.text_light = Some((center * ppp, 1. - phase * phase * (3. - 2. * phase)));
+            } else {
+                self.text_light.set(p);
+            }
+        } else {
+            self.text_pulse = f64::NEG_INFINITY;
+            self.text_light = Spring2d::default();
+        }
         self.paint.glass_tint = self.theme.glass_tint;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.increase_contrast = self.theme.increase_contrast;
@@ -583,6 +612,9 @@ impl Context {
             (0..self.layers.len()).filter(|&i| self.layers[i].used == self.frame).collect();
         order.sort_by_key(|&i| (self.layers[i].order, self.layers[i].z, i));
         self.paint.flatten(&order);
+        if self.paint.text_active && self.motion.rate() > 0. {
+            self.repaint = true;
+        }
         self.drawn = order;
         let a = self.light.value;
         let d = &mut self.paint.data;
@@ -646,6 +678,7 @@ impl Context {
     pub fn waker(&self) -> Option<Waker> {
         self.waker.clone()
     }
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn set_waker(&mut self, waker: Waker) {
         self.waker = Some(waker);
     }
@@ -836,6 +869,7 @@ impl Context {
             paint: &mut self.paint,
             text: &mut self.text,
             lens: &self.theme.lens,
+            glass_labels: self.theme.glass_labels,
             solid_text: !self.theme.glass_text
                 || self.theme.increase_contrast
                 || self.theme.reduce_transparency

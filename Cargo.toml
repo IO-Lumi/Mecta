@@ -1,6 +1,6 @@
 [package]
 name = "mecta"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 description = "Mecta — Apple-style Liquid Glass UI for subscriptions and connection"
 license = "MIT OR Apache-2.0"

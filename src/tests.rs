@@ -493,7 +493,7 @@ fn about_shows_logo_and_shakes_name() {
     assert!(has_label(&h, "Логотип Mecta", Some(Role::Button)));
     assert!(has_label(
         &h,
-        &format!("v{}   ·   Infinity", crate::state::VERSION),
+        &format!("v{}   ·   Fushiguro megumi", crate::state::VERSION),
         Some(Role::Label)
     ));
     assert!(!has_label(&h, "Баннер проекта", None));
@@ -2211,6 +2211,12 @@ fn all_scene_previews_are_isolated_and_dismissible() {
         assert!(has_label(&host, "Закрыть", Some(Role::Button)));
         assert!(host.ctx.shader_error.is_none());
         let pixels = host.pixels();
+        match crate::surprises::label(i) {
+            "Путь света" | "Light path" => shot("light-path.png", &host),
+            "Ночной полёт" | "Night flight" => shot("night-flight.png", &host),
+            "Капсула времени" | "Time capsule" => shot("time-capsule.png", &host),
+            _ => {}
+        }
         assert!(
             frames.insert(
                 pixels[620 * 4 * 130..620 * 4 * 330]
@@ -2377,6 +2383,65 @@ fn display_type_tracks_lens_and_accessibility() {
 
 #[test]
 #[ignore = "renders with a GPU"]
+fn liquid_labels_cover_small_wrapped_scaled_and_mono_text() {
+    struct Sample;
+    impl App for Sample {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            let screen = ctx.screen;
+            let caption = ctx.text.layout("Подпись · 12 pt", &TextStyle::new(12.));
+            let button = ctx
+                .text
+                .layout("Подключить", &TextStyle::new(15.).weight(Weight::Semibold));
+            let paragraph = ctx.text.layout(
+                "Перенос длинного текста сохраняет оптику и во второй строке",
+                &TextStyle::new(14.).wrap(248.),
+            );
+            let mono = ctx
+                .text
+                .layout("192.0.2.1:8080", &TextStyle::new(13.).mono());
+            let mut p = ctx.background();
+            p.gradient(
+                screen,
+                0.,
+                Color::hex(0x051428),
+                Color::hex(0x275782),
+                vec2(0.7, 0.3),
+            );
+            p.text(vec2(12., 5.), &caption, Color::WHITE);
+            p.text_centered(rect(6., 28., 134., 25.), &button, Color::WHITE, 1.07);
+            p.text(vec2(12., 57.), &paragraph, Color::WHITE);
+            p.text(vec2(12., 112.), &mono, Color::hex(0x77edcd));
+        }
+    }
+    let mut h = Headless::new(540, 280, 2.).unwrap();
+    crate::widgets::load_fonts(&mut h.ctx);
+    h.ctx.theme.glass_labels = true;
+    h.ctx.theme.glass_text = false;
+    h.step(&mut Sample, 0.02, &[]);
+    let plain = h.pixels();
+    h.ctx.theme.glass_text = true;
+    h.step(&mut Sample, 0.02, &[Event::PointerMoved(vec2(51., 40.))]);
+    let still = h.pixels();
+    for (top, bottom) in [(5, 24), (28, 53), (57, 75), (76, 97), (112, 134)] {
+        let rows = top * 2 * 540 * 4..bottom * 2 * 540 * 4;
+        assert!(still[rows.clone()] != plain[rows], "unchanged row at {top}");
+    }
+    h.step(&mut Sample, 0.025, &[Event::PointerMoved(vec2(72., 40.))]);
+    let glint = h.pixels();
+    assert!(glint != still);
+    h.settle(&mut Sample, 1.);
+    assert!(h.pixels() == still);
+    assert!(!h.ctx.wants_repaint());
+    h.ctx.theme.reduce_motion = true;
+    h.step(&mut Sample, 0.02, &[Event::PointerMoved(vec2(60., 40.))]);
+    assert!(h.pixels() == still);
+    h.ctx.theme.increase_contrast = true;
+    h.step(&mut Sample, 0.02, &[]);
+    assert!(h.pixels() == plain);
+}
+
+#[test]
+#[ignore = "renders with a GPU"]
 fn glass_text_switch_round_trip() {
     let legacy: crate::state::Effects = serde_json::from_str("{}").unwrap();
     assert!(legacy.glass_text);
@@ -2466,4 +2531,68 @@ fn inline_art_routes_are_reachable_and_local() {
         assert_eq!(saved(&app, &dir).secrets, app.state.secrets);
         press_escape(&mut h, &mut app);
     }
+}
+
+#[test]
+#[ignore = "renders spring typing with a GPU"]
+fn spring_search_gallery() {
+    let mut state = sample();
+    state.prefs.home.style = 0;
+    state.prefs.reduce_motion = false;
+    let _dir = use_config(&state);
+    let mut app = Mecta::new();
+    let mut h = Headless::new(2400, 1440, 2.).unwrap();
+    h.ctx.set_accessibility(true);
+    app.setup(&mut h.ctx);
+    park(&mut h, &mut app);
+    click_label(&mut h, &mut app, "Найти сервер", None);
+    park(&mut h, &mut app);
+    let field = find(&h, "Найти сервер", None).rect;
+    let x = (field.min.x * 2.) as usize - 24;
+    let y = (field.min.y * 2.) as usize - 24;
+    let width = ((field.width() * 2.) as usize + 48).min(800);
+    let height = (field.height() * 2.) as usize + 48;
+    let capture = std::env::var_os("MECTA_CAPTURE_TYPING").is_some();
+    let mut chars = "Амстердам".chars();
+    let mut frames = Vec::new();
+    for frame in 0..96 {
+        let ev = if frame % 8 == 6 {
+            chars.next().map(|c| Event::Text(c.to_string()))
+        } else {
+            None
+        };
+        h.step(&mut app, 1. / 60., ev.as_slice());
+        if !capture && frame != 6 && frame != 10 {
+            continue;
+        }
+        let pixels = h.pixels();
+        let rows = pixels.as_chunks::<{ 2400 * 4 }>().0;
+        if frame == 6 || frame == 10 {
+            // Compare only the first glyph, excluding the caret and clear button.
+            frames.push(
+                rows[y + 36..y + 84]
+                    .iter()
+                    .flat_map(|row| row[(x + 96) * 4..(x + 112) * 4].iter().copied())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        if capture {
+            let crop: Vec<u8> = rows
+                .iter()
+                .skip(y)
+                .take(height)
+                .flat_map(|row| row[x * 4..(x + width) * 4].iter().copied())
+                .collect();
+            save_png(
+                &format!("typing-{frame:03}.png"),
+                width as u32,
+                height as u32,
+                &crop,
+            );
+        }
+    }
+    assert!(frames[0] != frames[1]);
+    assert!(has_label(&h, "Сервер · Амстердам", None));
+    assert!(!has_label(&h, "Сервер · Франкфурт", None));
+    assert!(h.ctx.shader_error.is_none());
 }

@@ -288,20 +288,30 @@ impl Lettering {
         let origin = area.center() - self.bounds.center() * scale;
         let width = STROKE_WIDTH * scale;
         let limit = self.length * progress;
-        let mut covered = 0.;
-        for seg in &self.segments {
-            let t = ((limit - covered) / (seg.end - covered)).min(1.);
-            let tip = origin + seg.from.lerp(seg.to, t) * scale;
-            p.line(origin + seg.from * scale, tip, width, color);
-            if seg.end >= limit {
-                if progress < 1. {
-                    let pen = Rect::from_center_size(tip, Vec2::splat(width * 1.35));
-                    p.shadow(pen, Corner::Capsule, width * 1.6, glow);
-                    p.fill(pen, Corner::Capsule, color);
-                }
-                break;
-            }
-            covered = seg.end;
+        let last = self
+            .segments
+            .partition_point(|seg| seg.end < limit)
+            .min(self.segments.len() - 1);
+        let seg = &self.segments[last];
+        let covered = if last == 0 {
+            0.
+        } else {
+            self.segments[last - 1].end
+        };
+        let tip = origin
+            + seg
+                .from
+                .lerp(seg.to, ((limit - covered) / (seg.end - covered)).min(1.))
+                * scale;
+        let path = self.segments[..last]
+            .iter()
+            .map(|s| (origin + s.from * scale, origin + s.to * scale))
+            .chain(std::iter::once((origin + seg.from * scale, tip)));
+        p.glass_script(path, width, color);
+        if progress < 1. {
+            let pen = Rect::from_center_size(tip, Vec2::splat(width * 1.35));
+            p.shadow(pen, Corner::Capsule, width * 1.6, glow);
+            p.fill(pen, Corner::Capsule, color);
         }
     }
 }

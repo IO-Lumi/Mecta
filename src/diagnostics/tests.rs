@@ -155,6 +155,10 @@ fn developer_gallery() {
         assert!(app.0.developer.is_none());
         click(&mut h, &mut app, toggle);
         assert!(app.0.developer.is_some() && h.ctx.inspect);
+        let beta = tr("Многопоточность · бета", "Multithreading · Beta");
+        assert!(app.0.developer.as_ref().unwrap().search.is_none());
+        click(&mut h, &mut app, beta);
+        assert!(app.0.developer.as_ref().unwrap().search.is_some());
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/mecta-tests/shots");
         std::fs::create_dir_all(&dir).unwrap();
         for (i, label) in [

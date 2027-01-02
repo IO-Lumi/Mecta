@@ -6,11 +6,11 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 ; Version information
-VIProductVersion "1.2.0.0"
+VIProductVersion "1.2.1.0"
 VIAddVersionKey "ProductName" "Mecta"
 VIAddVersionKey "FileDescription" "Mecta Installer"
-VIAddVersionKey "FileVersion" "1.2.0"
-VIAddVersionKey "ProductVersion" "1.2.0"
+VIAddVersionKey "FileVersion" "1.2.1"
+VIAddVersionKey "ProductVersion" "1.2.1"
 VIAddVersionKey "LegalCopyright" "Mecta"
 
 !include "MUI2.nsh"
@@ -71,7 +71,7 @@ Section "Install"
 
     ; Windows installed apps registry
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mecta" "DisplayName" "Mecta"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mecta" "DisplayVersion" "1.2.0"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mecta" "DisplayVersion" "1.2.1"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mecta" "DisplayIcon" "$INSTDIR\mecta.exe"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mecta" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Mecta" "UninstallString" '"$INSTDIR\Uninstall.exe"'

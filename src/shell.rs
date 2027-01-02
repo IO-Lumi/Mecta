@@ -90,7 +90,7 @@ pub fn sidebar(ctx: &mut Context, app: &mut Mecta) {
         .padding(pad)
         .show(ctx, |ui| {
             ui.spacing = 0.0;
-            let k = motion::chrome(ui.ctx, app);
+            let k = motion::chrome(ui.ctx, app.launch_at, &app.state.prefs);
             let saved_opacity = ui.opacity;
             ui.opacity = saved_opacity * motion::fade(k);
             ui.cursor.y += motion::rise(k) * 0.6;
@@ -268,7 +268,7 @@ pub fn top_bar(ctx: &mut Context, app: &mut Mecta) {
         .padding(10.0)
         .show(ctx, |ui| {
             ui.spacing = 0.0;
-            let k = motion::chrome(ui.ctx, app);
+            let k = motion::chrome(ui.ctx, app.launch_at, &app.state.prefs);
             let saved_opacity = ui.opacity;
             ui.opacity = saved_opacity * motion::fade(k);
             let inner = ui.max_rect;
